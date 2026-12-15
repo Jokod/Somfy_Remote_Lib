@@ -39,7 +39,8 @@ Le dépôt amont masque les interruptions pendant chaque trame (88 à 113 ms) po
 3. OTA : initialisation une fois le Wi-Fi établi, puis traitement des requêtes.
 4. Sauvegarde de la configuration en EEPROM si elle a changé, publication des états de slot en attente.
 5. Émission d'**une seule** commande de la file. Cela laisse MQTT respirer entre deux émissions bloquantes.
-6. Publication du diagnostic toutes les 60 s.
+6. Publication de la découverte Home Assistant (neuf messages, un par tour de boucle) après chaque connexion.
+7. Publication du diagnostic toutes les 60 s.
 
 ### File de commandes
 

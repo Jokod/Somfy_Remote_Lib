@@ -59,6 +59,15 @@ Publié à la connexion puis toutes les 60 secondes :
 | `authfail` | messages de configuration refusés pour signature ou format invalide (tentative d'intrusion ou mauvaise clé) |
 | `queue` | commandes en attente |
 
+## Découverte Home Assistant
+
+| Topic | Sens | Payload | Retain |
+|---|---|---|---|
+| `homeassistant/binary_sensor/somfy-<chipid>/status/config` | depuis l'ESP | JSON de découverte (connectivité) | oui |
+| `homeassistant/sensor/somfy-<chipid>/<clé>/config` | depuis l'ESP | JSON de découverte d'un capteur de `Somfy/diag` | oui |
+
+Publié à chaque connexion, un message par tour de boucle (neuf messages de 300 à 370 octets au total). `<chipid>` est l'identifiant de la puce, le même que celui du `clientId` MQTT. Le détail des entités est dans [home-assistant.md](home-assistant.md#découverte-automatique).
+
 ## Configuration des slots
 
 La configuration est **signée** : l'ESP ignore tout message qui ne l'est pas correctement. Le script `tools/somfy-config.sh` fait tout ceci à ta place ; ce chapitre décrit le protocole pour qui voudrait écrire son propre client. Les raisons et les limites sont dans [securite.md](securite.md).

@@ -43,67 +43,34 @@ Pour un groupe, utilise le slot 0 (« Tous »), appairé à tous les moteurs :
 
 Répète le bloc pour chaque slot, en changeant le `command_topic`.
 
-## État de la passerelle
+## Découverte automatique
 
-Un capteur de connectivité alimenté par le *last will* de l'ESP :
+Le firmware déclare lui-même la passerelle à Home Assistant par la découverte MQTT : aucune ligne de YAML à écrire. À chaque connexion au broker, l'ESP publie, en messages retenus, une configuration par entité. L'appareil **Somfy** apparaît tout seul dans Paramètres, Appareils et services, MQTT, avec :
 
-```yaml
-mqtt:
-  binary_sensor:
-    - name: "Passerelle Somfy"
-      unique_id: somfy_passerelle_en_ligne
-      state_topic: "Somfy/status"
-      payload_on: "online"
-      payload_off: "offline"
-      device_class: connectivity
-```
+| Entité | Source | Rôle |
+|---|---|---|
+| `binary_sensor.somfy_passerelle` | `Somfy/status` | connectivité : `off` quand l'ESP disparaît (last will) |
+| `sensor.somfy_uptime` | `Somfy/diag` | secondes depuis le démarrage |
+| `sensor.somfy_heap` | `Somfy/diag` | mémoire libre |
+| `sensor.somfy_maxblock` | `Somfy/diag` | plus grand bloc libre : une baisse continue signale une fragmentation |
+| `sensor.somfy_rssi` | `Somfy/diag` | puissance Wi-Fi en dBm |
+| `sensor.somfy_reconnects` | `Somfy/diag` | connexions MQTT depuis le démarrage |
+| `sensor.somfy_dropped` | `Somfy/diag` | commandes perdues, file pleine |
+| `sensor.somfy_rejected` | `Somfy/diag` | messages refusés |
+| `sensor.somfy_authfail` | `Somfy/diag` | tentatives de configuration refusées |
 
-## Diagnostic
+Les capteurs de diagnostic deviennent `unavailable` quand la passerelle est hors ligne. Les `unique_id` (`somfy_passerelle_en_ligne`, `somfy_uptime`, etc.) et les entités sont ceux des anciens exemples YAML : l'historique est conservé si tu passes de l'un à l'autre. **Ne garde pas les deux** : un `unique_id` défini dans le YAML et par la découverte provoque un doublon, et Home Assistant ignore le second.
 
-```yaml
-mqtt:
-  sensor:
-    - name: "Somfy mémoire libre"
-      unique_id: somfy_heap
-      state_topic: "Somfy/diag"
-      value_template: "{{ value_json.heap }}"
-      unit_of_measurement: "B"
-      entity_category: diagnostic
-    - name: "Somfy signal Wi-Fi"
-      unique_id: somfy_rssi
-      state_topic: "Somfy/diag"
-      value_template: "{{ value_json.rssi }}"
-      unit_of_measurement: "dBm"
-      device_class: signal_strength
-      entity_category: diagnostic
-    - name: "Somfy reconnexions MQTT"
-      unique_id: somfy_reconnects
-      state_topic: "Somfy/diag"
-      value_template: "{{ value_json.reconnects }}"
-      state_class: total_increasing
-      entity_category: diagnostic
-    - name: "Somfy commandes perdues"
-      unique_id: somfy_dropped
-      state_topic: "Somfy/diag"
-      value_template: "{{ value_json.dropped }}"
-      state_class: total_increasing
-      entity_category: diagnostic
-    - name: "Somfy tentatives de configuration refusées"
-      unique_id: somfy_authfail
-      state_topic: "Somfy/diag"
-      value_template: "{{ value_json.authfail }}"
-      state_class: total_increasing
-      entity_category: diagnostic
-    - name: "Somfy démarré depuis"
-      unique_id: somfy_uptime
-      state_topic: "Somfy/diag"
-      value_template: "{{ value_json.uptime }}"
-      unit_of_measurement: "s"
-      device_class: duration
-      entity_category: diagnostic
-```
+Les volets (`cover`) ne sont pas découverts : ils portent les noms, les durées de course et les positions que tu choisis, décrits ci-dessus ou dans le package.
 
-Le topic est publié toutes les 60 secondes. Un `uptime` qui retombe à une petite valeur signale un redémarrage de l'ESP (coupure, ou redémarrage automatique après deux minutes sans MQTT).
+Cas particuliers :
+
+- **Autre préfixe de découverte.** Si le préfixe de Home Assistant n'est pas `homeassistant` (réglage de l'intégration MQTT), compile avec `-DHA_DISCOVERY_PREFIX='"mon_prefixe"'`.
+- **Sans découverte.** Compile avec `-DHA_DISCOVERY=0`, puis déclare les capteurs toi-même (état sur `Somfy/status`, diagnostic sur `Somfy/diag`, valeur `{{ value_json.<champ> }}`).
+- **Retirer l'appareil.** Supprime-le dans Home Assistant, puis publie un message vide et retenu sur chaque topic `homeassistant/<type>/somfy-<chipid>/<clé>/config`. Sans cela, il revient à la prochaine connexion de l'ESP.
+- **ACL du broker.** Le compte de l'ESP doit pouvoir écrire sous `homeassistant/binary_sensor/somfy-<chipid>/status/config` et `homeassistant/sensor/somfy-<chipid>/+/config` (voir [securite.md](securite.md)).
+
+Le topic `Somfy/diag` est publié toutes les 60 secondes. Un `uptime` qui retombe à une petite valeur signale un redémarrage de l'ESP (coupure, ou redémarrage automatique après deux minutes sans MQTT).
 
 ## Alerte si la passerelle tombe
 
@@ -112,7 +79,7 @@ automation:
   - alias: "Volets - Maison - Passerelle - Hors ligne"
     triggers:
       - trigger: state
-        entity_id: binary_sensor.passerelle_somfy
+        entity_id: binary_sensor.somfy_passerelle
         to: "off"
         for: "00:02:00"
     actions:

@@ -58,7 +58,7 @@ Pour **retirer** une télécommande d'un moteur, utilise la procédure de la not
 
 - Console série : `pio device monitor`. Chaque commande est journalisée (`Remote 3 (Bureaux): Up`), ainsi que les rejets et les connexions MQTT.
 - MQTT : `mosquitto_sub -t 'Somfy/#' -v`.
-- Home Assistant : capteurs de [home-assistant.md](home-assistant.md#diagnostic).
+- Home Assistant : capteurs de [home-assistant.md](home-assistant.md#découverte-automatique).
 
 Repères sains : `rssi` supérieur à -75 dBm, `reconnects` stable (il vaut 1 si la connexion n'a jamais été perdue), `dropped` et `rejected` à 0, `maxblock` stable dans le temps.
 

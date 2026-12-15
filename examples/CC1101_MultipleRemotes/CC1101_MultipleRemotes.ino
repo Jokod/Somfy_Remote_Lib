@@ -4,6 +4,8 @@
 // Feedback topic  Somfy-<n>/Feedback   echoes the accepted command before sending it
 // Status topic    Somfy/status         "online" / "offline" (retained, last will)
 // Diagnostics     Somfy/diag           JSON every DIAG_INTERVAL_MS
+// Discovery       homeassistant/...    retained Home Assistant MQTT discovery of the gateway
+//                                      (one "Somfy" device: status + diagnostics), see HA_DISCOVERY
 //
 // The remotes are configured at runtime over MQTT, no reflash needed. A slot <n>
 // (0..MAX_REMOTES-1) is a topic number; it is bound to a Somfy remote id and a label.
@@ -78,6 +80,15 @@ const char TOPIC_CONFIG_FILTER[] = "Somfy/config/+/set";
 const char TOPIC_NONCE[] = "Somfy/config/nonce";
 const char TOPIC_RESULT[] = "Somfy/config/result";
 
+// Home Assistant MQTT discovery. Define HA_DISCOVERY=0 to turn it off, or
+// HA_DISCOVERY_PREFIX when the discovery prefix of Home Assistant is not "homeassistant".
+#ifndef HA_DISCOVERY
+#define HA_DISCOVERY 1
+#endif
+#ifndef HA_DISCOVERY_PREFIX
+#define HA_DISCOVERY_PREFIX "homeassistant"
+#endif
+
 constexpr uint32_t NONCE_LIFETIME_MS = 600000;  // rotate even when nothing changes
 constexpr uint32_t AUTH_WINDOW_MS = 60000;
 constexpr uint8_t AUTH_MAX_FAILURES = 5;        // per window, then configuration locks
@@ -116,6 +127,7 @@ char clientId[24];
 uint32_t lastMqttAttempt = 0;
 uint32_t offlineSince = 0;
 uint32_t lastDiag = 0;
+size_t discoveryNext = SIZE_MAX;    // next discovery entity to publish, SIZE_MAX = none
 uint32_t mqttReconnects = 0;
 uint32_t droppedJobs = 0;
 uint32_t rejectedMessages = 0;
@@ -463,6 +475,87 @@ void sendJob(const Job& job) {
   ELECHOUSE_cc1101.setSidle();
 }
 
+// ---- Home Assistant discovery ------------------------------------------------
+
+#if HA_DISCOVERY
+// One sensor per field of Somfy/diag. The unique ids and entity ids are the ones the
+// YAML package of homeassistant/ used, so history survives a move to discovery.
+struct DiagEntity {
+  const char* key;      // field of the diag JSON, also the suffix of the ids
+  const char* name;
+  const char* unit;     // may be null
+  const char* deviceClass;
+  const char* stateClass;
+};
+
+const DiagEntity DIAG_ENTITIES[] = {
+  {"uptime", "Démarré depuis", "s", "duration", nullptr},
+  {"heap", "Mémoire libre", "B", nullptr, "measurement"},
+  {"maxblock", "Plus grand bloc libre", "B", nullptr, "measurement"},
+  {"rssi", "Signal Wi-Fi", "dBm", "signal_strength", "measurement"},
+  {"reconnects", "Reconnexions MQTT", nullptr, nullptr, "total_increasing"},
+  {"dropped", "Commandes perdues", nullptr, nullptr, "total_increasing"},
+  {"rejected", "Messages rejetés", nullptr, nullptr, "total_increasing"},
+  {"authfail", "Tentatives de configuration refusées", nullptr, nullptr, "total_increasing"},
+};
+constexpr size_t DIAG_ENTITY_COUNT = sizeof(DIAG_ENTITIES) / sizeof(DIAG_ENTITIES[0]);
+constexpr size_t DISCOVERY_COUNT = 1 + DIAG_ENTITY_COUNT;  // gateway status + diagnostics
+
+// Streams the payload straight to the socket: it is bigger than the PubSubClient buffer.
+bool publishLarge(const char* topic, const char* payload, size_t length) {
+  if (!client.beginPublish(topic, length, true)) {
+    return false;
+  }
+  client.write((const uint8_t*)payload, length);
+  return client.endPublish() != 0;
+}
+
+// Entity 0 is the connectivity of the gateway, the others are the diagnostics.
+void publishDiscovery(size_t index) {
+  static char payload[640];
+  char topic[96];
+  char device[160];
+  snprintf(device, sizeof(device),
+    "{\"ids\":[\"%s\"],\"name\":\"Somfy\",\"mf\":\"Somfy RTS\",\"mdl\":\"ESP8266 + CC1101\",\"sw\":\"%s\"}",
+    clientId, __DATE__);
+
+  int length;
+  if (index == 0) {
+    snprintf(topic, sizeof(topic), "%s/binary_sensor/%s/status/config", HA_DISCOVERY_PREFIX, clientId);
+    length = snprintf(payload, sizeof(payload),
+      "{\"name\":\"Passerelle\",\"uniq_id\":\"somfy_passerelle_en_ligne\","
+      "\"default_entity_id\":\"binary_sensor.somfy_passerelle\",\"stat_t\":\"%s\","
+      "\"pl_on\":\"online\",\"pl_off\":\"offline\",\"dev_cla\":\"connectivity\",\"dev\":%s}",
+      TOPIC_STATUS, device);
+  } else {
+    const DiagEntity& entity = DIAG_ENTITIES[index - 1];
+    char extra[128];
+    size_t used = 0;
+    extra[0] = '\0';
+    if (entity.unit != nullptr) {
+      used += snprintf(extra + used, sizeof(extra) - used, ",\"unit_of_meas\":\"%s\"", entity.unit);
+    }
+    if (entity.deviceClass != nullptr) {
+      used += snprintf(extra + used, sizeof(extra) - used, ",\"dev_cla\":\"%s\"", entity.deviceClass);
+    }
+    if (entity.stateClass != nullptr) {
+      used += snprintf(extra + used, sizeof(extra) - used, ",\"stat_cla\":\"%s\"", entity.stateClass);
+    }
+    snprintf(topic, sizeof(topic), "%s/sensor/%s/%s/config", HA_DISCOVERY_PREFIX, clientId, entity.key);
+    length = snprintf(payload, sizeof(payload),
+      "{\"name\":\"%s\",\"uniq_id\":\"somfy_%s\",\"default_entity_id\":\"sensor.somfy_%s\","
+      "\"stat_t\":\"%s\",\"val_tpl\":\"{{ value_json.%s }}\",\"avty_t\":\"%s\"%s,"
+      "\"ent_cat\":\"diagnostic\",\"dev\":%s}",
+      entity.name, entity.key, entity.key, TOPIC_DIAG, entity.key, TOPIC_STATUS, extra, device);
+  }
+  if (length <= 0 || (size_t)length >= sizeof(payload)) {
+    Serial.printf("Discovery message %u too long, skipped\n", (unsigned)index);
+    return;
+  }
+  publishLarge(topic, payload, (size_t)length);
+}
+#endif
+
 // ---- Connectivity ----------------------------------------------------------
 
 void publishDiag() {
@@ -491,6 +584,9 @@ bool connectMqtt() {
   }
   client.subscribe(TOPIC_CONFIG_FILTER);
   publishMask = (1u << MAX_REMOTES) - 1;
+#if HA_DISCOVERY
+  discoveryNext = 0;
+#endif
   newNonce();
   client.publish(TOPIC_STATUS, "online", true);
   publishDiag();
@@ -596,6 +692,13 @@ void loop() {
     }
     publishMask = 0;
   }
+
+#if HA_DISCOVERY
+  // One discovery message per iteration, so a command is never kept waiting behind them.
+  if (client.connected() && discoveryNext < DISCOVERY_COUNT) {
+    publishDiscovery(discoveryNext++);
+  }
+#endif
 
   // One job per iteration so MQTT keeps being serviced between two (blocking) sends.
   Job job;

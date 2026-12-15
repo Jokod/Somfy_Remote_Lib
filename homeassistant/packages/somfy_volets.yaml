@@ -2,23 +2,26 @@
 #
 # Contenu
 #   input_number  position estimée de chaque volet (0 = fermé, 100 = ouvert)
-#   mqtt          un cover par slot de la passerelle, l'état de la passerelle et son diagnostic
-#   template      un cover « positionnable » par volet, qui s'appuie sur le script chronométré
-#   script        set_cover_position_timed : positionne un volet en le faisant bouger pendant
-#                 une durée calculée, puis en l'arrêtant avec « My »
+#   mqtt          un cover par slot de la passerelle (l'état et le diagnostic de la passerelle
+#                 viennent de la découverte MQTT, voir plus bas)
+#   template      un cover « positionnable » par volet : c'est lui qu'on utilise partout
+#   script        le positionnement chronométré : un moteur commun (volets_deplacer) et un
+#                 petit script par volet qui le lance et peut l'annuler
 #   automation    alertes : passerelle hors ligne, tentatives de configuration refusées
 #
 # Le numéro de slot de chaque volet doit correspondre à la configuration de la passerelle
 # (tools/somfy-config.sh show). Voir homeassistant/README.md pour l'installation et la migration.
 #
-# Les durées de course (open / close, en secondes) sont dans le script, rubrique `timings`.
 # Les volets RTS n'ont pas de retour de position : toute position est une estimation.
+# Pour ajouter un volet : une entrée dans chacune des sections input_number, mqtt, template et
+# script (un script de déplacement), plus une ligne dans le tableau `volets` du moteur.
 
 # ---------------------------------------------------------------------------
 # Positions estimées
 # ---------------------------------------------------------------------------
+# La première entrée porte les réglages communs (&position), les autres la reprennent.
 input_number:
-  volets_tous_position:
+  volets_tous_position: &position
     name: "Position volet Tous"
     min: 0
     max: 100
@@ -26,50 +29,33 @@ input_number:
     unit_of_measurement: "%"
     icon: mdi:window-shutter
   volets_chambre_mia_position:
+    <<: *position
     name: "Position volet Chambre Mia"
-    min: 0
-    max: 100
-    step: 1
-    unit_of_measurement: "%"
-    icon: mdi:window-shutter
   volets_chambre_position:
+    <<: *position
     name: "Position volet Chambre"
-    min: 0
-    max: 100
-    step: 1
-    unit_of_measurement: "%"
-    icon: mdi:window-shutter
   volets_bureaux_position:
+    <<: *position
     name: "Position volet Bureaux"
-    min: 0
-    max: 100
-    step: 1
-    unit_of_measurement: "%"
-    icon: mdi:window-shutter
   volets_salon_position:
+    <<: *position
     name: "Position volet Salon"
-    min: 0
-    max: 100
-    step: 1
-    unit_of_measurement: "%"
-    icon: mdi:window-shutter
   volets_cuisine_position:
+    <<: *position
     name: "Position volet Cuisine"
-    min: 0
-    max: 100
-    step: 1
-    unit_of_measurement: "%"
-    icon: mdi:window-shutter
 
 # ---------------------------------------------------------------------------
-# MQTT : covers, état de la passerelle, diagnostic
+# MQTT : covers
 # ---------------------------------------------------------------------------
 # Les covers n'ont pas de state_topic : Somfy-<n>/Feedback publie « Up », « Down » ou « My »,
 # qui ne sont pas des états de volet valides. L'état est donc supposé (optimistic).
 # retain: false est indispensable : une commande retenue serait rejouée à chaque reconnexion.
+# L'appareil « Somfy » (binary_sensor.somfy_passerelle et sensor.somfy_*) n'est pas défini ici :
+# le firmware le publie lui-même par découverte MQTT (docs/home-assistant.md).
 mqtt:
   cover:
-    - name: "[Volets] Tous"
+    - &volet_mqtt
+      name: "[Volets] Tous"
       unique_id: "somfy_all"
       command_topic: "Somfy-0"
       payload_open: "Up"
@@ -81,131 +67,36 @@ mqtt:
       payload_available: "online"
       payload_not_available: "offline"
 
-    - name: "[Volets] Chambre Mia"
+    - <<: *volet_mqtt
+      name: "[Volets] Chambre Mia"
       unique_id: "somfy_chambre_mia"
       command_topic: "Somfy-1"
-      payload_open: "Up"
-      payload_close: "Down"
-      payload_stop: "My"
-      optimistic: true
-      retain: false
-      availability_topic: "Somfy/status"
-      payload_available: "online"
-      payload_not_available: "offline"
 
-    - name: "[Volets] Chambre"
+    - <<: *volet_mqtt
+      name: "[Volets] Chambre"
       unique_id: "somfy_chambre"
       command_topic: "Somfy-2"
-      payload_open: "Up"
-      payload_close: "Down"
-      payload_stop: "My"
-      optimistic: true
-      retain: false
-      availability_topic: "Somfy/status"
-      payload_available: "online"
-      payload_not_available: "offline"
 
-    - name: "[Volets] Bureaux"
+    - <<: *volet_mqtt
+      name: "[Volets] Bureaux"
       unique_id: "somfy_bureaux"
       command_topic: "Somfy-3"
-      payload_open: "Up"
-      payload_close: "Down"
-      payload_stop: "My"
-      optimistic: true
-      retain: false
-      availability_topic: "Somfy/status"
-      payload_available: "online"
-      payload_not_available: "offline"
 
-    - name: "[Volets] Salon"
+    - <<: *volet_mqtt
+      name: "[Volets] Salon"
       unique_id: "somfy_salon"
       command_topic: "Somfy-4"
-      payload_open: "Up"
-      payload_close: "Down"
-      payload_stop: "My"
-      optimistic: true
-      retain: false
-      availability_topic: "Somfy/status"
-      payload_available: "online"
-      payload_not_available: "offline"
 
-    - name: "[Volets] Cuisine"
+    - <<: *volet_mqtt
+      name: "[Volets] Cuisine"
       unique_id: "somfy_cuisine"
       command_topic: "Somfy-5"
-      payload_open: "Up"
-      payload_close: "Down"
-      payload_stop: "My"
-      optimistic: true
-      retain: false
-      availability_topic: "Somfy/status"
-      payload_available: "online"
-      payload_not_available: "offline"
-
-  binary_sensor:
-    - name: "Passerelle Somfy"
-      unique_id: somfy_passerelle_en_ligne
-      default_entity_id: binary_sensor.somfy_passerelle
-      state_topic: "Somfy/status"
-      payload_on: "online"
-      payload_off: "offline"
-      device_class: connectivity
-
-  sensor:
-    - name: "Somfy démarré depuis"
-      unique_id: somfy_uptime
-      default_entity_id: sensor.somfy_uptime
-      state_topic: "Somfy/diag"
-      value_template: "{{ value_json.uptime }}"
-      unit_of_measurement: "s"
-      device_class: duration
-      entity_category: diagnostic
-    - name: "Somfy mémoire libre"
-      unique_id: somfy_heap
-      default_entity_id: sensor.somfy_heap
-      state_topic: "Somfy/diag"
-      value_template: "{{ value_json.heap }}"
-      unit_of_measurement: "B"
-      entity_category: diagnostic
-    - name: "Somfy signal Wi-Fi"
-      unique_id: somfy_rssi
-      default_entity_id: sensor.somfy_rssi
-      state_topic: "Somfy/diag"
-      value_template: "{{ value_json.rssi }}"
-      unit_of_measurement: "dBm"
-      device_class: signal_strength
-      entity_category: diagnostic
-    - name: "Somfy reconnexions MQTT"
-      unique_id: somfy_reconnects
-      default_entity_id: sensor.somfy_reconnects
-      state_topic: "Somfy/diag"
-      value_template: "{{ value_json.reconnects }}"
-      state_class: total_increasing
-      entity_category: diagnostic
-    - name: "Somfy commandes perdues"
-      unique_id: somfy_dropped
-      default_entity_id: sensor.somfy_dropped
-      state_topic: "Somfy/diag"
-      value_template: "{{ value_json.dropped }}"
-      state_class: total_increasing
-      entity_category: diagnostic
-    - name: "Somfy messages rejetés"
-      unique_id: somfy_rejected
-      default_entity_id: sensor.somfy_rejected
-      state_topic: "Somfy/diag"
-      value_template: "{{ value_json.rejected }}"
-      state_class: total_increasing
-      entity_category: diagnostic
-    - name: "Somfy tentatives de configuration refusées"
-      unique_id: somfy_authfail
-      default_entity_id: sensor.somfy_authfail
-      state_topic: "Somfy/diag"
-      value_template: "{{ value_json.authfail }}"
-      state_class: total_increasing
-      entity_category: diagnostic
 
 # ---------------------------------------------------------------------------
 # Covers positionnables (ceux à utiliser dans les tableaux de bord et les scènes)
 # ---------------------------------------------------------------------------
+# Chaque action passe par script.set_cover_position_timed, qui rend la main tout de suite : un
+# nouvel ordre n'attend donc jamais la fin du précédent. Stop annule le déplacement en cours.
 template:
   - cover:
       - name: "[Volets] Tous (Positionnable)"
@@ -216,18 +107,15 @@ template:
         state: "{{ 'closed' if states('input_number.volets_tous_position') | int(0) == 0 else 'open' }}"
         open_cover:
           - action: script.set_cover_position_timed
-            data:
-              entity_id: cover.volets_tous
-              position: 100
+            data: {entity_id: cover.volets_tous, position: 100}
         close_cover:
           - action: script.set_cover_position_timed
-            data:
-              entity_id: cover.volets_tous
-              position: 0
+            data: {entity_id: cover.volets_tous, position: 0}
         stop_cover:
+          - action: script.turn_off
+            target: {entity_id: script.volets_tous_deplacement}
           - action: cover.stop_cover
-            target:
-              entity_id: cover.volets_tous
+            target: {entity_id: cover.volets_tous}
         set_cover_position:
           - action: script.set_cover_position_timed
             data:
@@ -242,18 +130,15 @@ template:
         state: "{{ 'closed' if states('input_number.volets_chambre_mia_position') | int(0) == 0 else 'open' }}"
         open_cover:
           - action: script.set_cover_position_timed
-            data:
-              entity_id: cover.volets_chambre_mia
-              position: 100
+            data: {entity_id: cover.volets_chambre_mia, position: 100}
         close_cover:
           - action: script.set_cover_position_timed
-            data:
-              entity_id: cover.volets_chambre_mia
-              position: 0
+            data: {entity_id: cover.volets_chambre_mia, position: 0}
         stop_cover:
+          - action: script.turn_off
+            target: {entity_id: script.volets_chambre_mia_deplacement}
           - action: cover.stop_cover
-            target:
-              entity_id: cover.volets_chambre_mia
+            target: {entity_id: cover.volets_chambre_mia}
         set_cover_position:
           - action: script.set_cover_position_timed
             data:
@@ -268,18 +153,15 @@ template:
         state: "{{ 'closed' if states('input_number.volets_chambre_position') | int(0) == 0 else 'open' }}"
         open_cover:
           - action: script.set_cover_position_timed
-            data:
-              entity_id: cover.volets_chambre
-              position: 100
+            data: {entity_id: cover.volets_chambre, position: 100}
         close_cover:
           - action: script.set_cover_position_timed
-            data:
-              entity_id: cover.volets_chambre
-              position: 0
+            data: {entity_id: cover.volets_chambre, position: 0}
         stop_cover:
+          - action: script.turn_off
+            target: {entity_id: script.volets_chambre_deplacement}
           - action: cover.stop_cover
-            target:
-              entity_id: cover.volets_chambre
+            target: {entity_id: cover.volets_chambre}
         set_cover_position:
           - action: script.set_cover_position_timed
             data:
@@ -294,18 +176,15 @@ template:
         state: "{{ 'closed' if states('input_number.volets_bureaux_position') | int(0) == 0 else 'open' }}"
         open_cover:
           - action: script.set_cover_position_timed
-            data:
-              entity_id: cover.volets_bureaux
-              position: 100
+            data: {entity_id: cover.volets_bureaux, position: 100}
         close_cover:
           - action: script.set_cover_position_timed
-            data:
-              entity_id: cover.volets_bureaux
-              position: 0
+            data: {entity_id: cover.volets_bureaux, position: 0}
         stop_cover:
+          - action: script.turn_off
+            target: {entity_id: script.volets_bureaux_deplacement}
           - action: cover.stop_cover
-            target:
-              entity_id: cover.volets_bureaux
+            target: {entity_id: cover.volets_bureaux}
         set_cover_position:
           - action: script.set_cover_position_timed
             data:
@@ -320,18 +199,15 @@ template:
         state: "{{ 'closed' if states('input_number.volets_salon_position') | int(0) == 0 else 'open' }}"
         open_cover:
           - action: script.set_cover_position_timed
-            data:
-              entity_id: cover.volets_salon
-              position: 100
+            data: {entity_id: cover.volets_salon, position: 100}
         close_cover:
           - action: script.set_cover_position_timed
-            data:
-              entity_id: cover.volets_salon
-              position: 0
+            data: {entity_id: cover.volets_salon, position: 0}
         stop_cover:
+          - action: script.turn_off
+            target: {entity_id: script.volets_salon_deplacement}
           - action: cover.stop_cover
-            target:
-              entity_id: cover.volets_salon
+            target: {entity_id: cover.volets_salon}
         set_cover_position:
           - action: script.set_cover_position_timed
             data:
@@ -346,18 +222,15 @@ template:
         state: "{{ 'closed' if states('input_number.volets_cuisine_position') | int(0) == 0 else 'open' }}"
         open_cover:
           - action: script.set_cover_position_timed
-            data:
-              entity_id: cover.volets_cuisine
-              position: 100
+            data: {entity_id: cover.volets_cuisine, position: 100}
         close_cover:
           - action: script.set_cover_position_timed
-            data:
-              entity_id: cover.volets_cuisine
-              position: 0
+            data: {entity_id: cover.volets_cuisine, position: 0}
         stop_cover:
+          - action: script.turn_off
+            target: {entity_id: script.volets_cuisine_deplacement}
           - action: cover.stop_cover
-            target:
-              entity_id: cover.volets_cuisine
+            target: {entity_id: cover.volets_cuisine}
         set_cover_position:
           - action: script.set_cover_position_timed
             data:
@@ -367,10 +240,21 @@ template:
 # ---------------------------------------------------------------------------
 # Positionnement chronométré
 # ---------------------------------------------------------------------------
+# Un volet RTS n'a pas de retour de position : on le fait bouger pendant une durée calculée,
+# puis on l'arrête avec « My ». Trois niveaux :
+#   set_cover_position_timed   point d'entrée (entity_id + position) : lance le script du volet
+#                              sans attendre sa fin
+#   volets_<clé>_deplacement   un par volet, en mode restart : un nouvel ordre remplace le
+#                              précédent tout de suite, et « annuler » annule aussi le moteur
+#   volets_deplacer            le moteur, commun à tous les volets (durées de course ici)
+# Pendant le mouvement, la position estimée avance chaque seconde : on peut la relire et la
+# corriger en cours de route. Vers 0 ou 100 %, le volet reçoit toujours l'ordre et on attend la
+# course entière, même si la position estimée est déjà là : cela recale la position réelle.
 script:
   set_cover_position_timed:
     alias: "Positionner un volet"
-    mode: restart
+    mode: parallel
+    max: 12
     fields:
       entity_id:
         description: "Entity ID du cover MQTT (ex. cover.volets_bureaux)"
@@ -379,59 +263,223 @@ script:
         description: "Position désirée (0-100 %)"
         example: 75
     sequence:
+      - action: script.turn_on
+        target:
+          entity_id: "script.{{ entity_id.split('.')[1] }}_deplacement"
+        data:
+          variables:
+            position: "{{ position }}"
+
+  volets_deplacer:
+    alias: "Volets - Maison - Déplacement - Moteur"
+    description: "Fait bouger un volet vers une position et tient sa position estimée à jour. Lancé par les scripts volets_<clé>_deplacement, pas directement."
+    mode: parallel
+    max: 12
+    fields:
+      key:
+        description: "Clé du volet (tous, bureaux, ...)"
+        example: bureaux
+      position:
+        description: "Position désirée (0-100 %)"
+        example: 50
+      was_moving:
+        description: "Vrai si un déplacement de ce volet vient d'être remplacé"
+        example: false
+    sequence:
       - variables:
-          # Durée de course complète, en secondes. Ajouter une ligne par volet.
-          timings:
-            cover.volets_tous: {open: 25, close: 25}
-            cover.volets_chambre_mia: {open: 16, close: 16}
-            cover.volets_chambre: {open: 16, close: 16}
-            cover.volets_bureaux: {open: 16, close: 16}
-            cover.volets_salon: {open: 16, close: 16}
-            cover.volets_cuisine: {open: 22, close: 20}
-          position_entity: "input_number.{{ entity_id.split('.')[1] }}_position"
-          current_pos: "{{ states(position_entity) | int(0) }}"
-          target_pos: "{{ position | int }}"
-          config: "{{ timings[entity_id] }}"
+          # Durées de course complète, en secondes. « Tous » entraîne les volets listés dans
+          # followers : leurs positions estimées suivent, chacune à sa propre vitesse.
+          volets:
+            tous: {open_seconds: 25, close_seconds: 25, followers: [chambre_mia, chambre, bureaux, salon, cuisine]}
+            chambre_mia: {open_seconds: 16, close_seconds: 16}
+            chambre: {open_seconds: 16, close_seconds: 16}
+            bureaux: {open_seconds: 16, close_seconds: 16}
+            salon: {open_seconds: 16, close_seconds: 16}
+            cuisine: {open_seconds: 22, close_seconds: 20}
+      - if: "{{ key not in volets or not (position | is_number) }}"
+        then:
+          - stop: "Volet ou position invalide : {{ key }} / {{ position }}"
+            error: true
+      - variables:
+          spec: "{{ volets[key] }}"
+          followers: "{{ spec.followers | default([]) }}"
+          cover: "cover.volets_{{ key }}"
+          position_entity: "input_number.volets_{{ key }}_position"
+          current_pos: "{{ states(position_entity) | float(0) }}"
+          target_pos: "{{ [0, [position | float(0) | round(0), 100] | min] | max }}"
+      - variables:
+          direction: "{{ 1 if target_pos > current_pos or target_pos == 100 else -1 }}"
+          at_limit: "{{ target_pos in [0, 100] }}"
+          travel_seconds: "{{ spec.open_seconds if direction > 0 else spec.close_seconds }}"
+          distance: "{{ (target_pos - current_pos) | abs }}"
+      - variables:
+          # Vers une butée, on attend la course entière pour rattraper la dérive.
+          duration: "{{ travel_seconds if at_limit else distance / 100 * travel_seconds }}"
+          step: "{{ direction * 100 / travel_seconds }}"
       - choose:
-          - conditions: "{{ target_pos > current_pos }}"
+          # Déjà à la position demandée (hors butée) : on arrête seulement un volet en mouvement.
+          - conditions: "{{ distance < 1 and not at_limit }}"
             sequence:
+              - if: "{{ was_moving | default(false) }}"
+                then:
+                  - action: cover.stop_cover
+                    target:
+                      entity_id: "{{ cover }}"
+        default:
+          - if: "{{ direction > 0 }}"
+            then:
               - action: cover.open_cover
                 target:
-                  entity_id: "{{ entity_id }}"
-              - choose:
-                  - conditions: "{{ target_pos < 100 }}"
-                    sequence:
-                      - delay:
-                          seconds: "{{ ((target_pos - current_pos) / 100.0 * config.open) | round(1) }}"
-                      - action: cover.stop_cover
-                        target:
-                          entity_id: "{{ entity_id }}"
-                  - conditions: "{{ target_pos == 100 }}"
-                    sequence:
-                      - delay:
-                          seconds: "{{ config.open }}"
-          - conditions: "{{ target_pos < current_pos }}"
-            sequence:
+                  entity_id: "{{ cover }}"
+            else:
               - action: cover.close_cover
                 target:
-                  entity_id: "{{ entity_id }}"
-              - choose:
-                  - conditions: "{{ target_pos > 0 }}"
+                  entity_id: "{{ cover }}"
+          - variables:
+              started: "{{ now().timestamp() }}"
+              follower_starts: >-
+                {% set ns = namespace(values=[]) %}
+                {% for f in followers %}
+                {% set ns.values = ns.values + [states('input_number.volets_' ~ f ~ '_position') | float(0)] %}
+                {% endfor %}
+                {{ ns.values }}
+          - repeat:
+              count: "{{ duration | int }}"
+              sequence:
+                - delay: 1
+                - variables:
+                    elapsed: "{{ now().timestamp() - started }}"
+                - action: input_number.set_value
+                  target:
+                    entity_id: "{{ position_entity }}"
+                  data:
+                    value: >-
+                      {{ (([current_pos + step * elapsed, target_pos] | min) if direction > 0
+                      else ([current_pos + step * elapsed, target_pos] | max)) | round(1) }}
+                - repeat:
+                    for_each: "{{ followers }}"
                     sequence:
-                      - delay:
-                          seconds: "{{ ((current_pos - target_pos) / 100.0 * config.close) | round(1) }}"
-                      - action: cover.stop_cover
+                      - action: input_number.set_value
                         target:
-                          entity_id: "{{ entity_id }}"
-                  - conditions: "{{ target_pos == 0 }}"
-                    sequence:
-                      - delay:
-                          seconds: "{{ config.close }}"
+                          entity_id: "input_number.volets_{{ repeat.item }}_position"
+                        data:
+                          value: >-
+                            {% set v = volets[repeat.item] %}
+                            {% set speed = 100 / (v.open_seconds if direction > 0 else v.close_seconds) %}
+                            {{ [0, [100, follower_starts[repeat.index - 1] + direction * speed * elapsed] | min] | max | round(1) }}
+          - delay:
+              seconds: "{{ [duration - (now().timestamp() - started), 0] | max | round(1) }}"
+          - if: "{{ not at_limit }}"
+            then:
+              - action: cover.stop_cover
+                target:
+                  entity_id: "{{ cover }}"
       - action: input_number.set_value
         target:
           entity_id: "{{ position_entity }}"
         data:
           value: "{{ target_pos }}"
+      # Vers une butée, tous les volets suivis y arrivent : on recale leur position.
+      - if: "{{ at_limit and followers | length > 0 }}"
+        then:
+          - repeat:
+              for_each: "{{ followers }}"
+              sequence:
+                - action: input_number.set_value
+                  target:
+                    entity_id: "input_number.volets_{{ repeat.item }}_position"
+                  data:
+                    value: "{{ target_pos }}"
+
+  volets_tous_deplacement:
+    alias: "Volets - Tous - Déplacement - Positionnement"
+    mode: restart
+    fields:
+      position:
+        description: "Position désirée (0-100 %)"
+        example: 50
+    sequence:
+      - action: script.volets_deplacer
+        data:
+          key: tous
+          position: "{{ position }}"
+          # « this » vaut « on » si un déplacement de ce volet est encore en cours.
+          was_moving: "{{ this.state == 'on' }}"
+
+  volets_chambre_mia_deplacement:
+    alias: "Volets - Chambre Mia - Déplacement - Positionnement"
+    mode: restart
+    fields:
+      position:
+        description: "Position désirée (0-100 %)"
+        example: 50
+    sequence:
+      - action: script.volets_deplacer
+        data:
+          key: chambre_mia
+          position: "{{ position }}"
+          # « this » vaut « on » si un déplacement de ce volet est encore en cours.
+          was_moving: "{{ this.state == 'on' }}"
+
+  volets_chambre_deplacement:
+    alias: "Volets - Chambre - Déplacement - Positionnement"
+    mode: restart
+    fields:
+      position:
+        description: "Position désirée (0-100 %)"
+        example: 50
+    sequence:
+      - action: script.volets_deplacer
+        data:
+          key: chambre
+          position: "{{ position }}"
+          # « this » vaut « on » si un déplacement de ce volet est encore en cours.
+          was_moving: "{{ this.state == 'on' }}"
+
+  volets_bureaux_deplacement:
+    alias: "Volets - Bureaux - Déplacement - Positionnement"
+    mode: restart
+    fields:
+      position:
+        description: "Position désirée (0-100 %)"
+        example: 50
+    sequence:
+      - action: script.volets_deplacer
+        data:
+          key: bureaux
+          position: "{{ position }}"
+          # « this » vaut « on » si un déplacement de ce volet est encore en cours.
+          was_moving: "{{ this.state == 'on' }}"
+
+  volets_salon_deplacement:
+    alias: "Volets - Salon - Déplacement - Positionnement"
+    mode: restart
+    fields:
+      position:
+        description: "Position désirée (0-100 %)"
+        example: 50
+    sequence:
+      - action: script.volets_deplacer
+        data:
+          key: salon
+          position: "{{ position }}"
+          # « this » vaut « on » si un déplacement de ce volet est encore en cours.
+          was_moving: "{{ this.state == 'on' }}"
+
+  volets_cuisine_deplacement:
+    alias: "Volets - Cuisine - Déplacement - Positionnement"
+    mode: restart
+    fields:
+      position:
+        description: "Position désirée (0-100 %)"
+        example: 50
+    sequence:
+      - action: script.volets_deplacer
+        data:
+          key: cuisine
+          position: "{{ position }}"
+          # « this » vaut « on » si un déplacement de ce volet est encore en cours.
+          was_moving: "{{ this.state == 'on' }}"
 
 # ---------------------------------------------------------------------------
 # Alertes
