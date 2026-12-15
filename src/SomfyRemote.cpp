@@ -2,6 +2,25 @@
 
 #define SYMBOL 640
 
+// Interrupts are masked during a frame for accurate timing. On the ESP8266 this
+// starves the Wi-Fi stack for ~100 ms per frame and can drop MQTT/TCP packets,
+// so it is off there by default. Define SOMFY_MASK_INTERRUPTS=1 or =0 to override.
+#ifndef SOMFY_MASK_INTERRUPTS
+#if defined(ESP8266)
+#define SOMFY_MASK_INTERRUPTS 0
+#else
+#define SOMFY_MASK_INTERRUPTS 1
+#endif
+#endif
+
+#if SOMFY_MASK_INTERRUPTS
+#define SOMFY_INTERRUPTS_OFF() noInterrupts()
+#define SOMFY_INTERRUPTS_ON() interrupts()
+#else
+#define SOMFY_INTERRUPTS_OFF()
+#define SOMFY_INTERRUPTS_ON()
+#endif
+
 SomfyRemote::SomfyRemote(byte emitterPin, uint32_t remote, RollingCodeStorage *rollingCodeStorage)
 	: emitterPin(emitterPin), remote(remote), rollingCodeStorage(rollingCodeStorage) {}
 
@@ -79,15 +98,15 @@ void SomfyRemote::buildFrame(byte *frame, Command command, uint16_t code) {
 void SomfyRemote::sendFrame(byte *frame, byte sync) {
 	if (sync == 2) {  // Only with the first frame.
 		// Wake-up pulse & Silence
-		noInterrupts();
+		SOMFY_INTERRUPTS_OFF();
 		sendHigh(9415);
 		sendLow(9565);
-		interrupts();
+		SOMFY_INTERRUPTS_ON();
 		delay(80);
 	}
 
 	// Disable interrupts for the timing-critical transmission.
-	noInterrupts();
+	SOMFY_INTERRUPTS_OFF();
 
 	// Hardware sync: two sync for the first frame, seven for the following ones.
 	for (int i = 0; i < sync; i++) {
@@ -113,7 +132,7 @@ void SomfyRemote::sendFrame(byte *frame, byte sync) {
 	// Inter-frame silence
 	sendLow(415);
 
-	interrupts();
+	SOMFY_INTERRUPTS_ON();
 	delay(30);
 }
 

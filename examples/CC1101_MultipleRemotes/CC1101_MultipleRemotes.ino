@@ -1,3 +1,12 @@
+// Somfy RTS gateway: ESP8266 + CC1101 driving several virtual remotes over MQTT.
+//
+// Command topic   Somfy-<n>            payload: Up | Down | My   (Prog needs ALLOW_PROG)
+// Feedback topic  Somfy-<n>/Feedback   echoes the accepted command before sending it
+// Status topic    Somfy/status         "online" / "offline" (retained, last will)
+// Diagnostics     Somfy/diag           JSON every DIAG_INTERVAL_MS
+
+#include <Arduino.h>
+#include <ArduinoOTA.h>
 #include <EEPROM.h>
 #include <ESP8266WiFi.h>
 #include <PubSubClient.h>
@@ -5,193 +14,281 @@
 #include <ELECHOUSE_CC1101_SRC_DRV.h>
 #include <SomfyRemote.h>
 
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+#error "Copy secrets.h.example to secrets.h and fill it in."
+#endif
+
+// ---- Configuration ---------------------------------------------------------
+
+constexpr byte EMITTER_GPIO = 5;
+constexpr float CC1101_FREQUENCY = 433.42;
+
+struct RemoteConfig {
+  uint32_t id;
+  const char* name;
+};
+
+// Order defines the topic number: Somfy-0, Somfy-1, ...
+// The rolling code of remote n lives at EEPROM address 2 * n: never reorder
+// this list, only append, or the stored rolling codes no longer match.
+const RemoteConfig REMOTES[] = {
+  { 0x5184c8, "Tous" },
+  { 0x65dc01, "Chambre Jordan" },
+  { 0x25b5d5, "Chambre" },
+  { 0xc6c78f, "Chambre Anne" },
+  { 0x59714b, "Salon" },
+  { 0x121313, "Cuisine" },
+};
+constexpr size_t REMOTE_COUNT = sizeof(REMOTES) / sizeof(REMOTES[0]);
+
+constexpr uint32_t MQTT_RETRY_MS = 3000;
+constexpr uint32_t RESTART_AFTER_OFFLINE_MS = 120000;
+constexpr uint32_t DIAG_INTERVAL_MS = 60000;
+constexpr size_t QUEUE_SIZE = 16;
+
+const char TOPIC_PREFIX[] = "Somfy-";
+const char TOPIC_STATUS[] = "Somfy/status";
+const char TOPIC_DIAG[] = "Somfy/diag";
+
+// ---- State -----------------------------------------------------------------
+
 WiFiClient espClient;
 PubSubClient client(espClient);
 
-const char* ssid = "";
-const char* password = "";
+EEPROMRollingCodeStorage* storages[REMOTE_COUNT];
+SomfyRemote* remotes[REMOTE_COUNT];
 
-const char* mqtt_server = "192.168.1.54";
-const unsigned int mqtt_port = 1883;
-const char* mqtt_user = "";
-const char* mqtt_pass = "";
+struct Job {
+  uint8_t remote;
+  Command command;
+};
+Job queue[QUEUE_SIZE];
+size_t queueHead = 0;
+size_t queueCount = 0;
 
-String clientId = "Somfy";
-String mqtt_channel = "Somfy-";
+char clientId[24];
+uint32_t lastMqttAttempt = 0;
+uint32_t offlineSince = 0;
+uint32_t lastDiag = 0;
+uint32_t mqttReconnects = 0;
+uint32_t droppedJobs = 0;
+uint32_t rejectedMessages = 0;
+bool otaChecked = false;
+bool otaStarted = false;
 
-#define EMITTER_GPIO 5
+// ---- Commands --------------------------------------------------------------
 
-// Rolling codes and remote IDs
-#define REMOTE_COUNT 6
-#define REMOTE1 0x5184c8
-#define REMOTE2 0x65dc01
-#define REMOTE3 0x25b5d5
-#define REMOTE4 0xc6c78f
-#define REMOTE5 0x59714b
-#define REMOTE6 0x121313
-
-EEPROMRollingCodeStorage rollingCodeStorage1(0);
-EEPROMRollingCodeStorage rollingCodeStorage2(2);
-EEPROMRollingCodeStorage rollingCodeStorage3(4);
-EEPROMRollingCodeStorage rollingCodeStorage4(6);
-EEPROMRollingCodeStorage rollingCodeStorage5(8);
-EEPROMRollingCodeStorage rollingCodeStorage6(10);
-SomfyRemote somfyRemote1(EMITTER_GPIO, REMOTE1, &rollingCodeStorage1); // Tous
-SomfyRemote somfyRemote2(EMITTER_GPIO, REMOTE2, &rollingCodeStorage2); // Chambre Jordan
-SomfyRemote somfyRemote3(EMITTER_GPIO, REMOTE3, &rollingCodeStorage3); // Chambre
-SomfyRemote somfyRemote4(EMITTER_GPIO, REMOTE4, &rollingCodeStorage4); // Chambre Anne
-SomfyRemote somfyRemote5(EMITTER_GPIO, REMOTE5, &rollingCodeStorage5); // Salon
-SomfyRemote somfyRemote6(EMITTER_GPIO, REMOTE6, &rollingCodeStorage6); // Cuisine
-
-String demand[6] = { "Wait", "Wait", "Wait", "Wait", "Wait", "Wait" };
-
-SomfyRemote somfyRemotes[] = { somfyRemote1, somfyRemote2, somfyRemote3, somfyRemote4, somfyRemote5, somfyRemote6 };
-
-void setup() {
-  Serial.begin(115200);
-  Serial.println("Starting Somfy");
-  Serial.println();
-  Serial.print("Connecting to ");
-  Serial.println(ssid);
-
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(ssid, password);
-
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(1000);
-    Serial.print(".");
-  }
-  Serial.println("");
-  Serial.println("WiFi connected");
-  Serial.println(WiFi.localIP());
-
-  for (int i = 0; i < REMOTE_COUNT; i++) {
-    somfyRemotes[i].setup();
-  }
-
-  ELECHOUSE_cc1101.Init();
-  ELECHOUSE_cc1101.setMHZ(433.42);
-
-  client.setServer(mqtt_server, mqtt_port);
-  client.setCallback(callback);
-
-  EEPROM.begin(2 * REMOTE_COUNT);
-}
-
-void callback(char* topic, byte* payload, unsigned int length) {
-
-  if (strncmp(topic, "Somfy-", 6) == 0 && strstr(topic, "/Feedback") == NULL) {
-
-    char demand_str[length + 1];
-    strncpy(demand_str, (char*)payload, length);
-    demand_str[length] = '\0';
-
-    char blind_number_str[2];
-    strncpy(blind_number_str, (char*)&topic[6], 2);
-    int blind_number = String(blind_number_str).toInt();
-
-    String string = String(demand_str);
-
-    if (isValidCommand(getSomfyCommand(string))) {
-      demand[blind_number] = string;
-    } else {
-      demand[blind_number] = "Wait";
+// Strict whitelist: anything unknown is rejected (the library would map it to "My").
+bool parseCommand(const byte* payload, unsigned int length, Command& out) {
+  struct Entry {
+    const char* name;
+    Command command;
+  };
+  static const Entry entries[] = {
+    { "Up", Command::Up },
+    { "Down", Command::Down },
+    { "My", Command::My },
+#ifdef ALLOW_PROG
+    { "Prog", Command::Prog },
+#endif
+  };
+  for (const Entry& entry : entries) {
+    if (strlen(entry.name) == length && strncasecmp(entry.name, (const char*)payload, length) == 0) {
+      out = entry.command;
+      return true;
     }
+  }
+  return false;
+}
 
-    Serial.print("Remote[");
-    Serial.print(blind_number);
-    Serial.print("]: ");
-    Serial.println(demand[blind_number]);
+const char* commandName(Command command) {
+  switch (command) {
+    case Command::My: return "My";
+    case Command::Up: return "Up";
+    case Command::Down: return "Down";
+    case Command::Prog: return "Prog";
+    default: return "Unknown";
   }
 }
 
-void sendCC1101Command(Command command, int remote) {
+// Parses "Somfy-<n>" exactly; rejects Feedback topics and out-of-range numbers.
+bool parseRemoteIndex(const char* topic, size_t& index) {
+  const size_t prefixLength = sizeof(TOPIC_PREFIX) - 1;
+  if (strncmp(topic, TOPIC_PREFIX, prefixLength) != 0) {
+    return false;
+  }
+  const char* digits = topic + prefixLength;
+  char* end = nullptr;
+  const unsigned long value = strtoul(digits, &end, 10);
+  if (end == digits || *end != '\0' || value >= REMOTE_COUNT) {
+    return false;
+  }
+  index = value;
+  return true;
+}
+
+bool enqueue(size_t remote, Command command) {
+  if (queueCount == QUEUE_SIZE) {
+    return false;
+  }
+  queue[(queueHead + queueCount) % QUEUE_SIZE] = { (uint8_t)remote, command };
+  queueCount++;
+  return true;
+}
+
+bool dequeue(Job& job) {
+  if (queueCount == 0) {
+    return false;
+  }
+  job = queue[queueHead];
+  queueHead = (queueHead + 1) % QUEUE_SIZE;
+  queueCount--;
+  return true;
+}
+
+void onMessage(char* topic, byte* payload, unsigned int length) {
+  size_t index;
+  Command command;
+  if (!parseRemoteIndex(topic, index) || !parseCommand(payload, length, command)) {
+    rejectedMessages++;
+    Serial.printf("Rejected message on %s (%u bytes)\n", topic, length);
+    return;
+  }
+  if (!enqueue(index, command)) {
+    droppedJobs++;
+    Serial.println("Queue full: command dropped");
+  }
+}
+
+void sendJob(const Job& job) {
+  char feedbackTopic[24];
+  snprintf(feedbackTopic, sizeof(feedbackTopic), "%s%u/Feedback", TOPIC_PREFIX, job.remote);
+  client.publish(feedbackTopic, commandName(job.command));
+
+  Serial.printf("Remote %u (%s): %s\n", job.remote, REMOTES[job.remote].name, commandName(job.command));
+
+  // Re-initialise the CC1101 on every send: cheap, and recovers from a lost configuration.
+  ELECHOUSE_cc1101.Init();
+  ELECHOUSE_cc1101.setMHZ(CC1101_FREQUENCY);
   ELECHOUSE_cc1101.SetTx();
-  somfyRemotes[remote].sendCommand(command);
+  remotes[job.remote]->sendCommand(job.command);
   ELECHOUSE_cc1101.setSidle();
 }
 
-void loop() {
+// ---- Connectivity ----------------------------------------------------------
 
-  if (!client.connected()) {
-    reconnect();
+void publishDiag() {
+  char json[200];
+  snprintf(json, sizeof(json),
+    "{\"uptime\":%lu,\"heap\":%u,\"maxblock\":%u,\"rssi\":%d,\"reconnects\":%lu,\"dropped\":%lu,\"rejected\":%lu,\"queue\":%u}",
+    millis() / 1000UL, ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), WiFi.RSSI(),
+    (unsigned long)mqttReconnects, (unsigned long)droppedJobs, (unsigned long)rejectedMessages,
+    (unsigned)queueCount);
+  client.publish(TOPIC_DIAG, json);
+}
+
+bool connectMqtt() {
+  const char* user = MQTT_USER[0] ? MQTT_USER : nullptr;
+  const char* password = MQTT_USER[0] ? MQTT_PASSWORD : nullptr;
+  if (!client.connect(clientId, user, password, TOPIC_STATUS, 0, true, "offline")) {
+    Serial.printf("MQTT connect failed, rc=%d\n", client.state());
+    return false;
   }
+  Serial.println("MQTT connected");
+  mqttReconnects++;
+  for (size_t i = 0; i < REMOTE_COUNT; i++) {
+    char topic[16];
+    snprintf(topic, sizeof(topic), "%s%u", TOPIC_PREFIX, (unsigned)i);
+    client.subscribe(topic);
+  }
+  client.publish(TOPIC_STATUS, "online", true);
+  publishDiag();
+  return true;
+}
+
+// Never blocks: retries are paced by millis(), and a long outage restarts the chip.
+void maintainConnection() {
+  const uint32_t now = millis();
+  const bool online = WiFi.status() == WL_CONNECTED && client.connected();
+
+  if (online) {
+    offlineSince = 0;
+    return;
+  }
+  if (offlineSince == 0) {
+    offlineSince = now ? now : 1;
+  } else if (now - offlineSince > RESTART_AFTER_OFFLINE_MS) {
+    Serial.println("Offline too long: restarting");
+    ESP.restart();
+  }
+  if (WiFi.status() == WL_CONNECTED && now - lastMqttAttempt >= MQTT_RETRY_MS) {
+    lastMqttAttempt = now;
+    connectMqtt();
+  }
+}
+
+void startOta() {
+  if (OTA_PASSWORD[0] == '\0') {
+    return;
+  }
+  ArduinoOTA.setHostname("somfy");
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+  ArduinoOTA.begin();
+  otaStarted = true;
+}
+
+// ---- Arduino entry points --------------------------------------------------
+
+void setup() {
+  Serial.begin(115200);
+  Serial.printf("\nStarting Somfy gateway, %u remotes, reset: %s\n", (unsigned)REMOTE_COUNT, ESP.getResetReason().c_str());
+
+  EEPROM.begin(2 * REMOTE_COUNT);
+  for (size_t i = 0; i < REMOTE_COUNT; i++) {
+    storages[i] = new EEPROMRollingCodeStorage(2 * i);
+    remotes[i] = new SomfyRemote(EMITTER_GPIO, REMOTES[i].id, storages[i]);
+    remotes[i]->setup();
+  }
+
+  snprintf(clientId, sizeof(clientId), "somfy-%06x", ESP.getChipId());
+
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
+  WiFi.setAutoReconnect(true);
+  WiFi.hostname("somfy");
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  espClient.setNoDelay(true);
+  client.setServer(MQTT_SERVER, MQTT_PORT);
+  client.setCallback(onMessage);
+  client.setSocketTimeout(5);
+  client.setKeepAlive(15);
+}
+
+void loop() {
+  maintainConnection();
   client.loop();
 
-  for (int i = 0; i < REMOTE_COUNT; i++) {
-
-    if (demand[i] == "Wait") {
-      continue;
-    }
-
-    const Command current_command = getSomfyCommand(demand[i]);
-
-    if (isValidCommand(current_command)) {
-      demand[i] = "Wait";
-
-      char feedback_channel[30];
-      sprintf(feedback_channel, "Somfy-%d/Feedback", i);
-
-      client.publish(feedback_channel, getCommandString(current_command).c_str());
-      client.subscribe(feedback_channel);
-
-      Serial.print("Send Command to Remote n°");
-      Serial.print(i);
-      Serial.print(": ");
-      Serial.println(getCommandString(current_command));
-
-      sendCC1101Command(current_command, i);
-    }
+  if (!otaChecked && WiFi.status() == WL_CONNECTED) {
+    otaChecked = true;
+    startOta();
   }
-}
-
-void reconnect() {
-  while (!client.connected()) {
-    Serial.print("Attempting MQTT connection...");
-    if (client.connect(clientId.c_str(), mqtt_user, mqtt_pass)) {
-      Serial.println(" connected.");
-      for (int i = 0; i < REMOTE_COUNT; i++) {
-        char subscription_channel[10];
-        snprintf(subscription_channel, sizeof(subscription_channel), "Somfy-%d", i);
-
-        char feedback_channel[20];
-        snprintf(feedback_channel, sizeof(feedback_channel), "Somfy-%d/Feedback", i);
-
-        client.subscribe(subscription_channel);
-        client.subscribe(feedback_channel);
-      }
-    } else {
-      Serial.print("failed, rc=");
-      Serial.print(client.state());
-      Serial.println(" try again in 3 seconds");
-      delay(3000);
-    }
+  if (otaStarted) {
+    ArduinoOTA.handle();
   }
-}
 
-bool isValidCommand(Command command) {
-  switch (command) {
-    case Command::My:
-    case Command::Up:
-    case Command::Down:
-    case Command::Prog:
-      return true;
-    default:
-      return false;
+  // One job per iteration so MQTT keeps being serviced between two (blocking) sends.
+  Job job;
+  if (dequeue(job)) {
+    sendJob(job);
   }
-}
 
-String getCommandString(Command command) {
-  switch (command) {
-    case Command::My:
-      return "My";
-    case Command::Up:
-      return "Up";
-    case Command::Down:
-      return "Down";
-    case Command::Prog:
-      return "Prog";
-    default:
-      return "Unknown";
+  const uint32_t now = millis();
+  if (client.connected() && now - lastDiag >= DIAG_INTERVAL_MS) {
+    lastDiag = now;
+    publishDiag();
   }
 }
