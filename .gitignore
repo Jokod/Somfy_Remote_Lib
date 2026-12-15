@@ -1,3 +1,4 @@
 .pio/
 .vscode/
 examples/**/secrets.h
+tools/remotes.conf

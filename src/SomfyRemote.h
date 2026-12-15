@@ -31,6 +31,7 @@ private:
 
 public:
 	SomfyRemote(byte emitterPin, uint32_t remote, RollingCodeStorage *rollingCodeStorage);
+	virtual ~SomfyRemote() = default;
 	void setup();
 	/**
 	 * Send a command with this SomfyRemote.

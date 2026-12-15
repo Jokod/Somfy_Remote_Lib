@@ -1,0 +1,7 @@
+# One remote per line: <slot> <hex id> [label]
+# The slot is the topic number (Somfy-<slot>). The id is the 24-bit Somfy remote id
+# of a remote already paired with your motors (or a new one you pair yourself).
+# Copy this file to remotes.conf (ignored by git) and use your own values.
+0 aaaaaa Tous
+1 bbbbbb Chambre 1
+2 cccccc Salon

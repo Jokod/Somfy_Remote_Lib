@@ -4,6 +4,23 @@
 // Feedback topic  Somfy-<n>/Feedback   echoes the accepted command before sending it
 // Status topic    Somfy/status         "online" / "offline" (retained, last will)
 // Diagnostics     Somfy/diag           JSON every DIAG_INTERVAL_MS
+//
+// The remotes are configured at runtime over MQTT, no reflash needed. A slot <n>
+// (0..MAX_REMOTES-1) is a topic number; it is bound to a Somfy remote id and a label.
+// Nothing about the remotes is stored in the firmware: a freshly flashed ESP has no
+// remote until it is provisioned (see docs/configuration.md and tools/somfy-config.sh).
+//
+// Configuration is authenticated, because anyone who can publish on the broker could
+// otherwise rewire the remotes:
+//   Somfy/config/nonce     retained one-time value, rotated after every accepted change
+//   Somfy/config/<n>/set   payload "<nonce>;<body>;<hmac>", body = "<hex id>[,<label>]",
+//                          or empty to clear the slot; hmac = HMAC-SHA256(CONFIG_KEY,
+//                          "<n>\n<nonce>\n<body>") in hex
+//   Somfy/config/result    "ok" or "error <reason>" after each attempt
+//   Somfy/config/<n>       retained JSON of the current slot, published by the ESP
+// The configuration is kept in the EEPROM, next to the rolling codes. The rolling code
+// of slot n lives at EEPROM address 2 * n and is kept when the slot is renamed,
+// cleared or given another id.
 
 #include <Arduino.h>
 #include <ArduinoOTA.h>
@@ -14,34 +31,39 @@
 #include <ELECHOUSE_CC1101_SRC_DRV.h>
 #include <SomfyRemote.h>
 
+#include "ConfigAuth.h"
+
 #if __has_include("secrets.h")
 #include "secrets.h"
 #else
 #error "Copy secrets.h.example to secrets.h and fill it in."
 #endif
 
+static_assert(sizeof(CONFIG_KEY) > 24, "CONFIG_KEY must hold at least 24 characters (see docs/configuration.md)");
+
 // ---- Configuration ---------------------------------------------------------
 
 constexpr byte EMITTER_GPIO = 5;
 constexpr float CC1101_FREQUENCY = 433.42;
 
-struct RemoteConfig {
-  uint32_t id;
-  const char* name;
+constexpr size_t MAX_REMOTES = 16;
+constexpr size_t NAME_LENGTH = 24;  // label size including the terminator
+
+struct Slot {
+  uint32_t id;  // 24-bit Somfy remote id, 0 = unused slot
+  char name[NAME_LENGTH];
 };
 
-// Order defines the topic number: Somfy-0, Somfy-1, ...
-// The rolling code of remote n lives at EEPROM address 2 * n: never reorder
-// this list, only append, or the stored rolling codes no longer match.
-const RemoteConfig REMOTES[] = {
-  { 0x5184c8, "Tous" },
-  { 0x65dc01, "Chambre Jordan" },
-  { 0x25b5d5, "Chambre" },
-  { 0xc6c78f, "Chambre Anne" },
-  { 0x59714b, "Salon" },
-  { 0x121313, "Cuisine" },
+// EEPROM layout: rolling codes first (2 bytes per slot), then the configuration block.
+constexpr int CONFIG_ADDRESS = 2 * MAX_REMOTES;
+constexpr uint32_t CONFIG_MAGIC = 0x534D4631;  // "SMF1"
+
+struct StoredConfig {
+  uint32_t magic;
+  uint16_t checksum;
+  uint16_t reserved;
+  Slot slots[MAX_REMOTES];
 };
-constexpr size_t REMOTE_COUNT = sizeof(REMOTES) / sizeof(REMOTES[0]);
 
 constexpr uint32_t MQTT_RETRY_MS = 3000;
 constexpr uint32_t RESTART_AFTER_OFFLINE_MS = 120000;
@@ -51,14 +73,36 @@ constexpr size_t QUEUE_SIZE = 16;
 const char TOPIC_PREFIX[] = "Somfy-";
 const char TOPIC_STATUS[] = "Somfy/status";
 const char TOPIC_DIAG[] = "Somfy/diag";
+const char TOPIC_CONFIG_PREFIX[] = "Somfy/config/";
+const char TOPIC_CONFIG_FILTER[] = "Somfy/config/+/set";
+const char TOPIC_NONCE[] = "Somfy/config/nonce";
+const char TOPIC_RESULT[] = "Somfy/config/result";
+
+constexpr uint32_t NONCE_LIFETIME_MS = 600000;  // rotate even when nothing changes
+constexpr uint32_t AUTH_WINDOW_MS = 60000;
+constexpr uint8_t AUTH_MAX_FAILURES = 5;        // per window, then configuration locks
+constexpr uint32_t AUTH_LOCKOUT_MS = 60000;
 
 // ---- State -----------------------------------------------------------------
 
 WiFiClient espClient;
 PubSubClient client(espClient);
 
-EEPROMRollingCodeStorage* storages[REMOTE_COUNT];
-SomfyRemote* remotes[REMOTE_COUNT];
+Slot slots[MAX_REMOTES];
+EEPROMRollingCodeStorage* storages[MAX_REMOTES];
+SomfyRemote* remotes[MAX_REMOTES];  // null while the slot is unused
+uint32_t remoteIds[MAX_REMOTES];    // id each remote object was built with
+bool saveRequested = false;
+uint16_t publishMask = 0;           // slots whose config must be (re)published
+
+char nonce[17];
+uint32_t nonceIssuedAt = 0;
+bool publishNoncePending = false;
+char resultText[40];                // pending Somfy/config/result, empty when none
+uint8_t authFailures = 0;
+uint32_t authWindowStart = 0;
+uint32_t lockedUntil = 0;           // 0 = not locked
+uint32_t authFailureTotal = 0;
 
 struct Job {
   uint8_t remote;
@@ -122,7 +166,7 @@ bool parseRemoteIndex(const char* topic, size_t& index) {
   const char* digits = topic + prefixLength;
   char* end = nullptr;
   const unsigned long value = strtoul(digits, &end, 10);
-  if (end == digits || *end != '\0' || value >= REMOTE_COUNT) {
+  if (end == digits || *end != '\0' || value >= MAX_REMOTES) {
     return false;
   }
   index = value;
@@ -148,26 +192,268 @@ bool dequeue(Job& job) {
   return true;
 }
 
+// ---- Runtime configuration -------------------------------------------------
+
+uint16_t slotsChecksum(const Slot* list) {
+  const uint8_t* bytes = (const uint8_t*)list;
+  uint16_t sum1 = 1;
+  uint16_t sum2 = 0;
+  for (size_t i = 0; i < sizeof(Slot) * MAX_REMOTES; i++) {
+    sum1 = (sum1 + bytes[i]) % 251;
+    sum2 = (sum2 + sum1) % 251;
+  }
+  return (sum2 << 8) | sum1;
+}
+
+void saveConfig() {
+  StoredConfig stored;
+  memset(&stored, 0, sizeof(stored));
+  stored.magic = CONFIG_MAGIC;
+  memcpy(stored.slots, slots, sizeof(slots));
+  stored.checksum = slotsChecksum(stored.slots);
+  EEPROM.put(CONFIG_ADDRESS, stored);
+  EEPROM.commit();
+}
+
+// Loads the stored slots. An ESP with no valid stored configuration starts with every
+// slot empty and waits to be provisioned over MQTT.
+void loadConfig() {
+  StoredConfig stored;
+  EEPROM.get(CONFIG_ADDRESS, stored);
+  if (stored.magic == CONFIG_MAGIC && stored.checksum == slotsChecksum(stored.slots)) {
+    memcpy(slots, stored.slots, sizeof(slots));
+    for (Slot& slot : slots) {
+      slot.name[NAME_LENGTH - 1] = '\0';
+    }
+    return;
+  }
+  Serial.println("No stored configuration: waiting to be provisioned over MQTT");
+  memset(slots, 0, sizeof(slots));
+}
+
+// Makes the SomfyRemote object of a slot match its configuration.
+void applySlot(size_t index) {
+  const uint32_t id = slots[index].id;
+  if (remotes[index] != nullptr && remoteIds[index] == id) {
+    return;
+  }
+  delete remotes[index];
+  remotes[index] = nullptr;
+  remoteIds[index] = 0;
+  if (id != 0) {
+    remotes[index] = new SomfyRemote(EMITTER_GPIO, id, storages[index]);
+    remotes[index]->setup();
+    remoteIds[index] = id;
+  }
+}
+
+bool parseConfigIndex(const char* topic, size_t& index) {
+  const size_t prefixLength = sizeof(TOPIC_CONFIG_PREFIX) - 1;
+  if (strncmp(topic, TOPIC_CONFIG_PREFIX, prefixLength) != 0) {
+    return false;
+  }
+  const char* digits = topic + prefixLength;
+  char* end = nullptr;
+  const unsigned long value = strtoul(digits, &end, 10);
+  if (end == digits || strcmp(end, "/set") != 0 || value >= MAX_REMOTES) {
+    return false;
+  }
+  index = value;
+  return true;
+}
+
+bool validLabel(const char* label) {
+  if (strlen(label) >= NAME_LENGTH) {
+    return false;
+  }
+  for (const char* c = label; *c; c++) {
+    if (*c < 0x20 || *c > 0x7E || *c == '"' || *c == '\\' || *c == ';') {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Body: "<hex id>[,<label>]", or empty to clear the slot.
+bool configureSlot(size_t index, const char* body) {
+  if (body[0] == '\0') {
+    memset(&slots[index], 0, sizeof(Slot));
+  } else {
+    char text[48];
+    if (strlen(body) >= sizeof(text)) {
+      return false;
+    }
+    strcpy(text, body);
+
+    char* label = strchr(text, ',');
+    if (label != nullptr) {
+      *label++ = '\0';
+      while (*label == ' ') {
+        label++;
+      }
+    }
+    char* end = nullptr;
+    const unsigned long id = strtoul(text, &end, 16);
+    if (end == text || *end != '\0' || id == 0 || id > 0xFFFFFFUL) {
+      return false;
+    }
+    if (label != nullptr && !validLabel(label)) {
+      return false;
+    }
+    for (size_t i = 0; i < MAX_REMOTES; i++) {
+      if (i != index && slots[i].id == id) {
+        return false;  // two slots sharing an id would fork its rolling code
+      }
+    }
+    memset(&slots[index], 0, sizeof(Slot));
+    slots[index].id = id;
+    if (label != nullptr) {
+      strncpy(slots[index].name, label, NAME_LENGTH - 1);
+    }
+  }
+  applySlot(index);
+  saveRequested = true;
+  publishMask |= 1u << index;
+  return true;
+}
+
+// ---- Configuration authentication ------------------------------------------
+
+void setResult(const char* text) {
+  snprintf(resultText, sizeof(resultText), "%s", text);
+}
+
+void newNonce() {
+  snprintf(nonce, sizeof(nonce), "%08x%08x", (unsigned)ESP.random(), (unsigned)ESP.random());
+  nonceIssuedAt = millis();
+  publishNoncePending = true;
+}
+
+bool nonceExpired() {
+  return millis() - nonceIssuedAt > NONCE_LIFETIME_MS;
+}
+
+bool configLocked(uint32_t now) {
+  if (lockedUntil == 0) {
+    return false;
+  }
+  if ((int32_t)(now - lockedUntil) >= 0) {
+    lockedUntil = 0;
+    return false;
+  }
+  return true;
+}
+
+void registerAuthFailure(uint32_t now) {
+  authFailureTotal++;
+  if (authFailures == 0 || now - authWindowStart > AUTH_WINDOW_MS) {
+    authWindowStart = now;
+    authFailures = 0;
+  }
+  if (++authFailures >= AUTH_MAX_FAILURES) {
+    lockedUntil = now + AUTH_LOCKOUT_MS;
+    if (lockedUntil == 0) {
+      lockedUntil = 1;
+    }
+    authFailures = 0;
+    Serial.println("Too many bad configuration messages: configuration locked for a minute");
+  }
+}
+
+// Payload: "<nonce>;<body>;<hmac>". Returns true when the change was applied.
+bool handleConfigMessage(size_t index, const byte* payload, unsigned int length) {
+  const uint32_t now = millis();
+  if (configLocked(now)) {
+    setResult("error locked");
+    return false;
+  }
+
+  char text[160];
+  if (length == 0 || length >= sizeof(text)) {
+    registerAuthFailure(now);
+    setResult("error format");
+    return false;
+  }
+  memcpy(text, payload, length);
+  text[length] = '\0';
+
+  char* firstSeparator = strchr(text, ';');
+  char* lastSeparator = strrchr(text, ';');
+  if (firstSeparator == nullptr || firstSeparator == lastSeparator) {
+    registerAuthFailure(now);
+    setResult("error format");
+    return false;
+  }
+  *firstSeparator = '\0';
+  *lastSeparator = '\0';
+  const char* receivedNonce = text;
+  const char* body = firstSeparator + 1;
+  const char* mac = lastSeparator + 1;
+
+  if (!configAuthVerify(CONFIG_KEY, index, receivedNonce, body, mac)) {
+    registerAuthFailure(now);
+    setResult("error auth");
+    return false;
+  }
+  // Authentic but out of date (already used, or expired): not an attack, just retry.
+  if (strcmp(receivedNonce, nonce) != 0) {
+    setResult("error nonce");
+    return false;
+  }
+  if (!configureSlot(index, body)) {
+    setResult("error invalid");
+    return false;
+  }
+  newNonce();
+  setResult("ok");
+  return true;
+}
+
+// Publishing happens from loop(): PubSubClient shares one buffer between
+// incoming and outgoing messages, so nothing is published from the callback.
+void publishSlot(size_t index) {
+  char topic[32];
+  snprintf(topic, sizeof(topic), "%s%u", TOPIC_CONFIG_PREFIX, (unsigned)index);
+  if (slots[index].id == 0) {
+    client.publish(topic, (const uint8_t*)"", 0, true);
+    return;
+  }
+  char json[80];
+  snprintf(json, sizeof(json), "{\"id\":\"0x%06lx\",\"name\":\"%s\"}", (unsigned long)slots[index].id, slots[index].name);
+  client.publish(topic, json, true);
+}
+
 void onMessage(char* topic, byte* payload, unsigned int length) {
   size_t index;
   Command command;
-  if (!parseRemoteIndex(topic, index) || !parseCommand(payload, length, command)) {
+  bool accepted = false;
+
+  if (parseConfigIndex(topic, index)) {
+    accepted = handleConfigMessage(index, payload, length);
+  } else if (parseRemoteIndex(topic, index) && parseCommand(payload, length, command)) {
+    accepted = true;
+    if (remotes[index] == nullptr) {
+      accepted = false;  // unconfigured slot
+    } else if (!enqueue(index, command)) {
+      droppedJobs++;
+      Serial.println("Queue full: command dropped");
+    }
+  }
+  if (!accepted) {
     rejectedMessages++;
     Serial.printf("Rejected message on %s (%u bytes)\n", topic, length);
-    return;
-  }
-  if (!enqueue(index, command)) {
-    droppedJobs++;
-    Serial.println("Queue full: command dropped");
   }
 }
 
 void sendJob(const Job& job) {
+  if (remotes[job.remote] == nullptr) {
+    return;  // slot cleared while the command was queued
+  }
   char feedbackTopic[24];
   snprintf(feedbackTopic, sizeof(feedbackTopic), "%s%u/Feedback", TOPIC_PREFIX, job.remote);
   client.publish(feedbackTopic, commandName(job.command));
 
-  Serial.printf("Remote %u (%s): %s\n", job.remote, REMOTES[job.remote].name, commandName(job.command));
+  Serial.printf("Remote %u (%s): %s\n", job.remote, slots[job.remote].name, commandName(job.command));
 
   // Re-initialise the CC1101 on every send: cheap, and recovers from a lost configuration.
   ELECHOUSE_cc1101.Init();
@@ -180,12 +466,12 @@ void sendJob(const Job& job) {
 // ---- Connectivity ----------------------------------------------------------
 
 void publishDiag() {
-  char json[200];
+  char json[220];
   snprintf(json, sizeof(json),
-    "{\"uptime\":%lu,\"heap\":%u,\"maxblock\":%u,\"rssi\":%d,\"reconnects\":%lu,\"dropped\":%lu,\"rejected\":%lu,\"queue\":%u}",
+    "{\"uptime\":%lu,\"heap\":%u,\"maxblock\":%u,\"rssi\":%d,\"reconnects\":%lu,\"dropped\":%lu,\"rejected\":%lu,\"authfail\":%lu,\"queue\":%u}",
     millis() / 1000UL, ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), WiFi.RSSI(),
     (unsigned long)mqttReconnects, (unsigned long)droppedJobs, (unsigned long)rejectedMessages,
-    (unsigned)queueCount);
+    (unsigned long)authFailureTotal, (unsigned)queueCount);
   client.publish(TOPIC_DIAG, json);
 }
 
@@ -198,11 +484,14 @@ bool connectMqtt() {
   }
   Serial.println("MQTT connected");
   mqttReconnects++;
-  for (size_t i = 0; i < REMOTE_COUNT; i++) {
+  for (size_t i = 0; i < MAX_REMOTES; i++) {
     char topic[16];
     snprintf(topic, sizeof(topic), "%s%u", TOPIC_PREFIX, (unsigned)i);
     client.subscribe(topic);
   }
+  client.subscribe(TOPIC_CONFIG_FILTER);
+  publishMask = (1u << MAX_REMOTES) - 1;
+  newNonce();
   client.publish(TOPIC_STATUS, "online", true);
   publishDiag();
   return true;
@@ -243,15 +532,19 @@ void startOta() {
 
 void setup() {
   Serial.begin(115200);
-  Serial.printf("\nStarting Somfy gateway, %u remotes, reset: %s\n", (unsigned)REMOTE_COUNT, ESP.getResetReason().c_str());
+  Serial.printf("\nStarting Somfy gateway, reset: %s\n", ESP.getResetReason().c_str());
 
-  EEPROM.begin(2 * REMOTE_COUNT);
-  for (size_t i = 0; i < REMOTE_COUNT; i++) {
+  EEPROM.begin(CONFIG_ADDRESS + sizeof(StoredConfig));
+  loadConfig();
+  for (size_t i = 0; i < MAX_REMOTES; i++) {
     storages[i] = new EEPROMRollingCodeStorage(2 * i);
-    remotes[i] = new SomfyRemote(EMITTER_GPIO, REMOTES[i].id, storages[i]);
-    remotes[i]->setup();
+    applySlot(i);
+    if (slots[i].id != 0) {
+      Serial.printf("Slot %u: 0x%06lx %s\n", (unsigned)i, (unsigned long)slots[i].id, slots[i].name);
+    }
   }
 
+  newNonce();
   snprintf(clientId, sizeof(clientId), "somfy-%06x", ESP.getChipId());
 
   WiFi.persistent(false);
@@ -278,6 +571,30 @@ void loop() {
   }
   if (otaStarted) {
     ArduinoOTA.handle();
+  }
+
+  if (saveRequested) {
+    saveRequested = false;
+    saveConfig();
+  }
+  if (nonceExpired()) {
+    newNonce();
+  }
+  if (client.connected() && publishNoncePending) {
+    publishNoncePending = false;
+    client.publish(TOPIC_NONCE, nonce, true);
+  }
+  if (client.connected() && resultText[0] != '\0') {
+    client.publish(TOPIC_RESULT, resultText);
+    resultText[0] = '\0';
+  }
+  if (publishMask != 0 && client.connected()) {
+    for (size_t i = 0; i < MAX_REMOTES; i++) {
+      if (publishMask & (1u << i)) {
+        publishSlot(i);
+      }
+    }
+    publishMask = 0;
   }
 
   // One job per iteration so MQTT keeps being serviced between two (blocking) sends.
