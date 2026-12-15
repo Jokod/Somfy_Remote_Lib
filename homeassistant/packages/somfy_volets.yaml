@@ -1,0 +1,489 @@
+# Package Home Assistant : volets Somfy RTS pilotés par la passerelle ESP8266 + CC1101.
+#
+# Contenu
+#   input_number  position estimée de chaque volet (0 = fermé, 100 = ouvert)
+#   mqtt          un cover par slot de la passerelle, l'état de la passerelle et son diagnostic
+#   template      un cover « positionnable » par volet, qui s'appuie sur le script chronométré
+#   script        set_cover_position_timed : positionne un volet en le faisant bouger pendant
+#                 une durée calculée, puis en l'arrêtant avec « My »
+#   automation    alertes : passerelle hors ligne, tentatives de configuration refusées
+#
+# Le numéro de slot de chaque volet doit correspondre à la configuration de la passerelle
+# (tools/somfy-config.sh show). Voir homeassistant/README.md pour l'installation et la migration.
+#
+# Les durées de course (open / close, en secondes) sont dans le script, rubrique `timings`.
+# Les volets RTS n'ont pas de retour de position : toute position est une estimation.
+
+# ---------------------------------------------------------------------------
+# Positions estimées
+# ---------------------------------------------------------------------------
+input_number:
+  volets_tous_position:
+    name: "Position volet Tous"
+    min: 0
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:window-shutter
+  volets_chambre_mia_position:
+    name: "Position volet Chambre Mia"
+    min: 0
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:window-shutter
+  volets_chambre_position:
+    name: "Position volet Chambre"
+    min: 0
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:window-shutter
+  volets_bureaux_position:
+    name: "Position volet Bureaux"
+    min: 0
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:window-shutter
+  volets_salon_position:
+    name: "Position volet Salon"
+    min: 0
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:window-shutter
+  volets_cuisine_position:
+    name: "Position volet Cuisine"
+    min: 0
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:window-shutter
+
+# ---------------------------------------------------------------------------
+# MQTT : covers, état de la passerelle, diagnostic
+# ---------------------------------------------------------------------------
+# Les covers n'ont pas de state_topic : Somfy-<n>/Feedback publie « Up », « Down » ou « My »,
+# qui ne sont pas des états de volet valides. L'état est donc supposé (optimistic).
+# retain: false est indispensable : une commande retenue serait rejouée à chaque reconnexion.
+mqtt:
+  cover:
+    - name: "[Volets] Tous"
+      unique_id: "somfy_all"
+      command_topic: "Somfy-0"
+      payload_open: "Up"
+      payload_close: "Down"
+      payload_stop: "My"
+      optimistic: true
+      retain: false
+      availability_topic: "Somfy/status"
+      payload_available: "online"
+      payload_not_available: "offline"
+
+    - name: "[Volets] Chambre Mia"
+      unique_id: "somfy_chambre_mia"
+      command_topic: "Somfy-1"
+      payload_open: "Up"
+      payload_close: "Down"
+      payload_stop: "My"
+      optimistic: true
+      retain: false
+      availability_topic: "Somfy/status"
+      payload_available: "online"
+      payload_not_available: "offline"
+
+    - name: "[Volets] Chambre"
+      unique_id: "somfy_chambre"
+      command_topic: "Somfy-2"
+      payload_open: "Up"
+      payload_close: "Down"
+      payload_stop: "My"
+      optimistic: true
+      retain: false
+      availability_topic: "Somfy/status"
+      payload_available: "online"
+      payload_not_available: "offline"
+
+    - name: "[Volets] Bureaux"
+      unique_id: "somfy_bureaux"
+      command_topic: "Somfy-3"
+      payload_open: "Up"
+      payload_close: "Down"
+      payload_stop: "My"
+      optimistic: true
+      retain: false
+      availability_topic: "Somfy/status"
+      payload_available: "online"
+      payload_not_available: "offline"
+
+    - name: "[Volets] Salon"
+      unique_id: "somfy_salon"
+      command_topic: "Somfy-4"
+      payload_open: "Up"
+      payload_close: "Down"
+      payload_stop: "My"
+      optimistic: true
+      retain: false
+      availability_topic: "Somfy/status"
+      payload_available: "online"
+      payload_not_available: "offline"
+
+    - name: "[Volets] Cuisine"
+      unique_id: "somfy_cuisine"
+      command_topic: "Somfy-5"
+      payload_open: "Up"
+      payload_close: "Down"
+      payload_stop: "My"
+      optimistic: true
+      retain: false
+      availability_topic: "Somfy/status"
+      payload_available: "online"
+      payload_not_available: "offline"
+
+  binary_sensor:
+    - name: "Passerelle Somfy"
+      unique_id: somfy_passerelle_en_ligne
+      default_entity_id: binary_sensor.somfy_passerelle
+      state_topic: "Somfy/status"
+      payload_on: "online"
+      payload_off: "offline"
+      device_class: connectivity
+
+  sensor:
+    - name: "Somfy démarré depuis"
+      unique_id: somfy_uptime
+      default_entity_id: sensor.somfy_uptime
+      state_topic: "Somfy/diag"
+      value_template: "{{ value_json.uptime }}"
+      unit_of_measurement: "s"
+      device_class: duration
+      entity_category: diagnostic
+    - name: "Somfy mémoire libre"
+      unique_id: somfy_heap
+      default_entity_id: sensor.somfy_heap
+      state_topic: "Somfy/diag"
+      value_template: "{{ value_json.heap }}"
+      unit_of_measurement: "B"
+      entity_category: diagnostic
+    - name: "Somfy signal Wi-Fi"
+      unique_id: somfy_rssi
+      default_entity_id: sensor.somfy_rssi
+      state_topic: "Somfy/diag"
+      value_template: "{{ value_json.rssi }}"
+      unit_of_measurement: "dBm"
+      device_class: signal_strength
+      entity_category: diagnostic
+    - name: "Somfy reconnexions MQTT"
+      unique_id: somfy_reconnects
+      default_entity_id: sensor.somfy_reconnects
+      state_topic: "Somfy/diag"
+      value_template: "{{ value_json.reconnects }}"
+      state_class: total_increasing
+      entity_category: diagnostic
+    - name: "Somfy commandes perdues"
+      unique_id: somfy_dropped
+      default_entity_id: sensor.somfy_dropped
+      state_topic: "Somfy/diag"
+      value_template: "{{ value_json.dropped }}"
+      state_class: total_increasing
+      entity_category: diagnostic
+    - name: "Somfy messages rejetés"
+      unique_id: somfy_rejected
+      default_entity_id: sensor.somfy_rejected
+      state_topic: "Somfy/diag"
+      value_template: "{{ value_json.rejected }}"
+      state_class: total_increasing
+      entity_category: diagnostic
+    - name: "Somfy tentatives de configuration refusées"
+      unique_id: somfy_authfail
+      default_entity_id: sensor.somfy_authfail
+      state_topic: "Somfy/diag"
+      value_template: "{{ value_json.authfail }}"
+      state_class: total_increasing
+      entity_category: diagnostic
+
+# ---------------------------------------------------------------------------
+# Covers positionnables (ceux à utiliser dans les tableaux de bord et les scènes)
+# ---------------------------------------------------------------------------
+template:
+  - cover:
+      - name: "[Volets] Tous (Positionnable)"
+        unique_id: somfy_all_positionnable
+        default_entity_id: cover.volets_tous_pos
+        device_class: shutter
+        position: "{{ states('input_number.volets_tous_position') | int(0) }}"
+        state: "{{ 'closed' if states('input_number.volets_tous_position') | int(0) == 0 else 'open' }}"
+        open_cover:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_tous
+              position: 100
+        close_cover:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_tous
+              position: 0
+        stop_cover:
+          - action: cover.stop_cover
+            target:
+              entity_id: cover.volets_tous
+        set_cover_position:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_tous
+              position: "{{ position }}"
+
+      - name: "[Volets] Chambre Mia (Positionnable)"
+        unique_id: somfy_chambre_mia_positionnable
+        default_entity_id: cover.volets_chambre_mia_pos
+        device_class: shutter
+        position: "{{ states('input_number.volets_chambre_mia_position') | int(0) }}"
+        state: "{{ 'closed' if states('input_number.volets_chambre_mia_position') | int(0) == 0 else 'open' }}"
+        open_cover:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_chambre_mia
+              position: 100
+        close_cover:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_chambre_mia
+              position: 0
+        stop_cover:
+          - action: cover.stop_cover
+            target:
+              entity_id: cover.volets_chambre_mia
+        set_cover_position:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_chambre_mia
+              position: "{{ position }}"
+
+      - name: "[Volets] Chambre (Positionnable)"
+        unique_id: somfy_chambre_positionnable
+        default_entity_id: cover.volets_chambre_pos
+        device_class: shutter
+        position: "{{ states('input_number.volets_chambre_position') | int(0) }}"
+        state: "{{ 'closed' if states('input_number.volets_chambre_position') | int(0) == 0 else 'open' }}"
+        open_cover:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_chambre
+              position: 100
+        close_cover:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_chambre
+              position: 0
+        stop_cover:
+          - action: cover.stop_cover
+            target:
+              entity_id: cover.volets_chambre
+        set_cover_position:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_chambre
+              position: "{{ position }}"
+
+      - name: "[Volets] Bureaux (Positionnable)"
+        unique_id: somfy_bureaux_positionnable
+        default_entity_id: cover.volets_bureaux_pos
+        device_class: shutter
+        position: "{{ states('input_number.volets_bureaux_position') | int(0) }}"
+        state: "{{ 'closed' if states('input_number.volets_bureaux_position') | int(0) == 0 else 'open' }}"
+        open_cover:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_bureaux
+              position: 100
+        close_cover:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_bureaux
+              position: 0
+        stop_cover:
+          - action: cover.stop_cover
+            target:
+              entity_id: cover.volets_bureaux
+        set_cover_position:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_bureaux
+              position: "{{ position }}"
+
+      - name: "[Volets] Salon (Positionnable)"
+        unique_id: somfy_salon_positionnable
+        default_entity_id: cover.volets_salon_pos
+        device_class: shutter
+        position: "{{ states('input_number.volets_salon_position') | int(0) }}"
+        state: "{{ 'closed' if states('input_number.volets_salon_position') | int(0) == 0 else 'open' }}"
+        open_cover:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_salon
+              position: 100
+        close_cover:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_salon
+              position: 0
+        stop_cover:
+          - action: cover.stop_cover
+            target:
+              entity_id: cover.volets_salon
+        set_cover_position:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_salon
+              position: "{{ position }}"
+
+      - name: "[Volets] Cuisine (Positionnable)"
+        unique_id: somfy_cuisine_positionnable
+        default_entity_id: cover.volets_cuisine_pos
+        device_class: shutter
+        position: "{{ states('input_number.volets_cuisine_position') | int(0) }}"
+        state: "{{ 'closed' if states('input_number.volets_cuisine_position') | int(0) == 0 else 'open' }}"
+        open_cover:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_cuisine
+              position: 100
+        close_cover:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_cuisine
+              position: 0
+        stop_cover:
+          - action: cover.stop_cover
+            target:
+              entity_id: cover.volets_cuisine
+        set_cover_position:
+          - action: script.set_cover_position_timed
+            data:
+              entity_id: cover.volets_cuisine
+              position: "{{ position }}"
+
+# ---------------------------------------------------------------------------
+# Positionnement chronométré
+# ---------------------------------------------------------------------------
+script:
+  set_cover_position_timed:
+    alias: "Positionner un volet"
+    mode: restart
+    fields:
+      entity_id:
+        description: "Entity ID du cover MQTT (ex. cover.volets_bureaux)"
+        example: cover.volets_bureaux
+      position:
+        description: "Position désirée (0-100 %)"
+        example: 75
+    sequence:
+      - variables:
+          # Durée de course complète, en secondes. Ajouter une ligne par volet.
+          timings:
+            cover.volets_tous: {open: 25, close: 25}
+            cover.volets_chambre_mia: {open: 16, close: 16}
+            cover.volets_chambre: {open: 16, close: 16}
+            cover.volets_bureaux: {open: 16, close: 16}
+            cover.volets_salon: {open: 16, close: 16}
+            cover.volets_cuisine: {open: 22, close: 20}
+          position_entity: "input_number.{{ entity_id.split('.')[1] }}_position"
+          current_pos: "{{ states(position_entity) | int(0) }}"
+          target_pos: "{{ position | int }}"
+          config: "{{ timings[entity_id] }}"
+      - choose:
+          - conditions: "{{ target_pos > current_pos }}"
+            sequence:
+              - action: cover.open_cover
+                target:
+                  entity_id: "{{ entity_id }}"
+              - choose:
+                  - conditions: "{{ target_pos < 100 }}"
+                    sequence:
+                      - delay:
+                          seconds: "{{ ((target_pos - current_pos) / 100.0 * config.open) | round(1) }}"
+                      - action: cover.stop_cover
+                        target:
+                          entity_id: "{{ entity_id }}"
+                  - conditions: "{{ target_pos == 100 }}"
+                    sequence:
+                      - delay:
+                          seconds: "{{ config.open }}"
+          - conditions: "{{ target_pos < current_pos }}"
+            sequence:
+              - action: cover.close_cover
+                target:
+                  entity_id: "{{ entity_id }}"
+              - choose:
+                  - conditions: "{{ target_pos > 0 }}"
+                    sequence:
+                      - delay:
+                          seconds: "{{ ((current_pos - target_pos) / 100.0 * config.close) | round(1) }}"
+                      - action: cover.stop_cover
+                        target:
+                          entity_id: "{{ entity_id }}"
+                  - conditions: "{{ target_pos == 0 }}"
+                    sequence:
+                      - delay:
+                          seconds: "{{ config.close }}"
+      - action: input_number.set_value
+        target:
+          entity_id: "{{ position_entity }}"
+        data:
+          value: "{{ target_pos }}"
+
+# ---------------------------------------------------------------------------
+# Alertes
+# ---------------------------------------------------------------------------
+automation:
+  - id: volets_passerelle_hors_ligne
+    alias: "Volets - Maison - Passerelle - Hors ligne"
+    description: "Prévient quand la passerelle ne répond plus depuis deux minutes."
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.somfy_passerelle
+        to: "off"
+        for: "00:02:00"
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: somfy_passerelle_hors_ligne
+          title: "Volets Somfy"
+          message: "La passerelle Somfy ne répond plus. Vérifier l'alimentation et le Wi-Fi de l'ESP."
+
+  - id: volets_passerelle_retour_en_ligne
+    alias: "Volets - Maison - Passerelle - Retour en ligne"
+    description: "Retire l'alerte quand la passerelle est de nouveau en ligne."
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.somfy_passerelle
+        to: "on"
+    actions:
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: somfy_passerelle_hors_ligne
+
+  - id: volets_configuration_refusee
+    alias: "Volets - Maison - Configuration - Refusée"
+    description: >-
+      Le compteur « authfail » de la passerelle augmente quand quelqu'un publie un message de
+      configuration invalide ou mal signé. Une hausse que tu n'as pas provoquée est suspecte.
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: sensor.somfy_authfail
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.to_state.state | int(0) > (trigger.from_state.state if trigger.from_state else 0) | int(0) }}
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: somfy_configuration_refusee
+          title: "Volets Somfy : configuration refusée"
+          message: >-
+            La passerelle a refusé {{ trigger.to_state.state }} message(s) de configuration depuis
+            son dernier démarrage. Si tu n'en es pas l'auteur, vérifie les clients connectés au broker.
