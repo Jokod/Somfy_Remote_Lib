@@ -112,3 +112,7 @@ pio device monitor     # serial console
 
 To use the library in another PlatformIO project, add it to `lib_deps`:
 `https://github.com/Jokod/Somfy_Remote_Lib.git`.
+
+## Documentation
+
+La documentation de la passerelle ESP8266 + CC1101 (installation, configuration, MQTT, Home Assistant, maintenance) est dans le dossier [docs](docs/README.md).
