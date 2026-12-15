@@ -97,3 +97,18 @@ So for example if the PROG button should be pressed, instead send the `Prog` com
 If your blinds jump to respond to the PROG command when registering the remote, but following commands like up and down do not respond, it is likely that your rolling code storage is not persisting. The result of this is that the remote will send a constant rolling code, which the blinds will ignore.
 
 In the case of NVS storage, a possible cause for this is that the key used is too long. The key must [comform with the limitations of your microcontroller](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/storage/nvs_flash.html#keys-and-values).
+
+## PlatformIO
+
+The repository builds with PlatformIO. `platformio.ini` compiles the
+[CC1101 multiple remotes](examples/CC1101_MultipleRemotes/CC1101_MultipleRemotes.ino)
+firmware for an ESP8266 (D1 mini):
+
+```
+pio run                # build
+pio run -t upload      # flash
+pio device monitor     # serial console
+```
+
+To use the library in another PlatformIO project, add it to `lib_deps`:
+`https://github.com/Jokod/Somfy_Remote_Lib.git`.

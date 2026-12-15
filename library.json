@@ -1,0 +1,23 @@
+{
+  "name": "Somfy_Remote_Lib",
+  "version": "0.5.0",
+  "description": "Emulate a Somfy RTS remote using a 433.42 MHz transmitter.",
+  "keywords": "somfy, rts, remote, 433, cc1101",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Jokod/Somfy_Remote_Lib.git"
+  },
+  "authors": [
+    {
+      "name": "Leon Kiefer",
+      "maintainer": true
+    }
+  ],
+  "license": "Apache-2.0",
+  "frameworks": "arduino",
+  "platforms": ["atmelavr", "espressif8266", "espressif32"],
+  "headers": "SomfyRemote.h",
+  "build": {
+    "srcDir": "src"
+  }
+}
