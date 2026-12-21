@@ -44,7 +44,7 @@ Le payload n'est pas un état de volet valide pour Home Assistant : voir [home-a
 Publié à la connexion puis toutes les 60 secondes :
 
 ```
-{"uptime":3600,"heap":31520,"maxblock":27360,"rssi":-61,"reconnects":1,"dropped":0,"rejected":0,"authfail":0,"queue":0}
+{"uptime":3600,"heap":31520,"maxblock":27360,"rssi":-61,"channel":6,"bssid":"aa:bb:cc:dd:ee:ff","wifidrops":0,"wifireason":0,"reconnects":1,"dropped":0,"rejected":0,"authfail":0,"queue":0}
 ```
 
 | Champ | Signification |
@@ -53,6 +53,10 @@ Publié à la connexion puis toutes les 60 secondes :
 | `heap` | mémoire libre, en octets |
 | `maxblock` | plus grand bloc mémoire libre : s'il baisse en continu, la mémoire se fragmente |
 | `rssi` | puissance du Wi-Fi en dBm (plus proche de 0 = meilleur) |
+| `channel` | canal Wi-Fi 2,4 GHz utilisé (1 à 13) |
+| `bssid` | adresse MAC du point d'accès auquel l'ESP est connecté : elle change si l'ESP bascule sur une autre borne ou un répéteur |
+| `wifidrops` | coupures Wi-Fi depuis le démarrage (la connexion à la box a été perdue, quelle que soit la raison) |
+| `wifireason` | code de la dernière coupure Wi-Fi, 0 s'il n'y en a pas eu (voir le tableau ci-dessous) |
 | `reconnects` | connexions MQTT établies depuis le démarrage (1 = jamais perdue) |
 | `dropped` | commandes perdues parce que la file était pleine |
 | `rejected` | messages refusés (payload, topic ou configuration invalide) |
@@ -66,7 +70,27 @@ Publié à la connexion puis toutes les 60 secondes :
 | `homeassistant/binary_sensor/somfy-<chipid>/status/config` | depuis l'ESP | JSON de découverte (connectivité) | oui |
 | `homeassistant/sensor/somfy-<chipid>/<clé>/config` | depuis l'ESP | JSON de découverte d'un capteur de `Somfy/diag` | oui |
 
-Publié à chaque connexion, un message par tour de boucle (neuf messages de 300 à 370 octets au total). `<chipid>` est l'identifiant de la puce, le même que celui du `clientId` MQTT. Le détail des entités est dans [home-assistant.md](home-assistant.md#découverte-automatique).
+Publié à chaque connexion, un message par tour de boucle (treize messages de 300 à 390 octets au total). `<chipid>` est l'identifiant de la puce, le même que celui du `clientId` MQTT. Le détail des entités est dans [home-assistant.md](home-assistant.md#découverte-automatique).
+
+### Codes de coupure Wi-Fi (`wifireason`)
+
+| Code | Nom | Sens habituel |
+|---|---|---|
+| 1 | UNSPECIFIED | raison non précisée par la box |
+| 2 | AUTH_EXPIRE | l'authentification a expiré : signal faible ou box saturée |
+| 3 | AUTH_LEAVE | la box a fermé la session |
+| 4 | ASSOC_EXPIRE | l'association a expiré, souvent par inactivité |
+| 5 | ASSOC_TOOMANY | la box a trop de clients connectés |
+| 6 et 7 | NOT_AUTHED, NOT_ASSOCED | trame reçue avant authentification ou association |
+| 8 | ASSOC_LEAVE | l'ESP ou la box a quitté l'association |
+| 15 | 4WAY_HANDSHAKE_TIMEOUT | l'échange de clés WPA a échoué : signal faible ou mauvais mot de passe |
+| 200 | BEACON_TIMEOUT | l'ESP n'a plus entendu la box : signal trop faible ou coupure |
+| 201 | NO_AP_FOUND | la box est introuvable (éteinte, hors portée, SSID changé) |
+| 202 | AUTH_FAIL | mot de passe refusé |
+| 203 | ASSOC_FAIL | la box refuse l'association |
+| 204 | HANDSHAKE_TIMEOUT | l'échange de clés a expiré |
+
+`BEACON_TIMEOUT` (200) répété indique un signal trop faible ou des interférences : rapproche l'ESP de la box. `AUTH_EXPIRE` ou `4WAY_HANDSHAKE_TIMEOUT` pointent aussi vers un lien de mauvaise qualité.
 
 ## Configuration des slots
 

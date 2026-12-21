@@ -85,8 +85,16 @@ Le détail est dans [configuration.md](configuration.md#provisionner-un-esp-prem
 L'OTA est active si `OTA_PASSWORD` n'est pas vide dans `secrets.h`. Le premier flash se fait en USB, les suivants peuvent se faire par le réseau :
 
 ```
-SOMFY_OTA_PASSWORD='mot de passe' pio run -e cc1101_multi_ota -t upload
+pio run -e cc1101_multi_ota -t upload
 ```
+
+Le mot de passe est lu dans `OTA_PASSWORD` de `secrets.h` par le script [tools/pio_ota_auth.py](../tools/pio_ota_auth.py) : rien à exporter. L'ESP n'accepte toutefois que le mot de passe de son **dernier flash**. Si tu as changé `OTA_PASSWORD` depuis, fais cette mise à jour avec l'ancien mot de passe (le nouveau ne sera actif qu'après elle) :
+
+```
+SOMFY_OTA_PASSWORD='ancien mot de passe' pio run -e cc1101_multi_ota -t upload
+```
+
+La variable `SOMFY_OTA_PASSWORD`, si elle existe, l'emporte sur `secrets.h`.
 
 L'ESP s'annonce sous le nom `somfy.local` (mDNS). Si ton réseau ne résout pas les noms `.local`, remplace `upload_port` par l'adresse IP de l'ESP dans l'environnement `cc1101_multi_ota`. Une mise à jour OTA ne touche ni les rolling codes ni la configuration.
 

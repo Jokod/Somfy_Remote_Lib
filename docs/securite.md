@@ -51,7 +51,7 @@ Le firmware ne chiffre pas le trafic MQTT (pas de TLS) : identifiants, commandes
 
    | Compte | Droits |
    |---|---|
-   | Passerelle (l'ESP) | lecture de `Somfy-<n>` et de `Somfy/config/+/set` ; écriture de `Somfy-<n>/Feedback`, `Somfy/status`, `Somfy/diag`, `Somfy/config/nonce`, `Somfy/config/result`, `Somfy/config/<n>` et, pour la découverte Home Assistant, `homeassistant/binary_sensor/somfy-<chipid>/status/config` et `homeassistant/sensor/somfy-<chipid>/<clé>/config` (8 clés, listées dans [home-assistant.md](home-assistant.md#découverte-automatique)) |
+   | Passerelle (l'ESP) | lecture de `Somfy-<n>` et de `Somfy/config/+/set` ; écriture de `Somfy-<n>/Feedback`, `Somfy/status`, `Somfy/diag`, `Somfy/config/nonce`, `Somfy/config/result`, `Somfy/config/<n>` et, pour la découverte Home Assistant, `homeassistant/binary_sensor/somfy-<chipid>/status/config` et `homeassistant/sensor/somfy-<chipid>/<clé>/config` (12 clés, listées dans [home-assistant.md](home-assistant.md#découverte-automatique)) |
    | Home Assistant | écriture de `Somfy-<n>` ; lecture de `Somfy/status` et `Somfy/diag` |
    | Administration | écriture de `Somfy/config/+/set` ; lecture de `Somfy/config/#` |
 

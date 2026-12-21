@@ -3,7 +3,7 @@
 // Command topic   Somfy-<n>            payload: Up | Down | My   (Prog needs ALLOW_PROG)
 // Feedback topic  Somfy-<n>/Feedback   echoes the accepted command before sending it
 // Status topic    Somfy/status         "online" / "offline" (retained, last will)
-// Diagnostics     Somfy/diag           JSON every DIAG_INTERVAL_MS
+// Diagnostics     Somfy/diag           JSON every DIAG_INTERVAL_MS (health, Wi-Fi link, counters)
 // Discovery       homeassistant/...    retained Home Assistant MQTT discovery of the gateway
 //                                      (one "Somfy" device: status + diagnostics), see HA_DISCOVERY
 //
@@ -131,6 +131,9 @@ size_t discoveryNext = SIZE_MAX;    // next discovery entity to publish, SIZE_MA
 uint32_t mqttReconnects = 0;
 uint32_t droppedJobs = 0;
 uint32_t rejectedMessages = 0;
+uint32_t wifiDrops = 0;             // Wi-Fi disconnections since boot
+uint8_t wifiLastReason = 0;         // reason code of the last one (0 = none yet)
+WiFiEventHandler wifiDisconnectHandler;
 bool otaChecked = false;
 bool otaStarted = false;
 
@@ -493,6 +496,10 @@ const DiagEntity DIAG_ENTITIES[] = {
   {"heap", "Mémoire libre", "B", nullptr, "measurement"},
   {"maxblock", "Plus grand bloc libre", "B", nullptr, "measurement"},
   {"rssi", "Signal Wi-Fi", "dBm", "signal_strength", "measurement"},
+  {"channel", "Canal Wi-Fi", nullptr, nullptr, nullptr},
+  {"bssid", "Point d'accès Wi-Fi", nullptr, nullptr, nullptr},
+  {"wifidrops", "Coupures Wi-Fi", nullptr, nullptr, "total_increasing"},
+  {"wifireason", "Dernière raison de coupure Wi-Fi", nullptr, nullptr, nullptr},
   {"reconnects", "Reconnexions MQTT", nullptr, nullptr, "total_increasing"},
   {"dropped", "Commandes perdues", nullptr, nullptr, "total_increasing"},
   {"rejected", "Messages rejetés", nullptr, nullptr, "total_increasing"},
@@ -500,15 +507,6 @@ const DiagEntity DIAG_ENTITIES[] = {
 };
 constexpr size_t DIAG_ENTITY_COUNT = sizeof(DIAG_ENTITIES) / sizeof(DIAG_ENTITIES[0]);
 constexpr size_t DISCOVERY_COUNT = 1 + DIAG_ENTITY_COUNT;  // gateway status + diagnostics
-
-// Streams the payload straight to the socket: it is bigger than the PubSubClient buffer.
-bool publishLarge(const char* topic, const char* payload, size_t length) {
-  if (!client.beginPublish(topic, length, true)) {
-    return false;
-  }
-  client.write((const uint8_t*)payload, length);
-  return client.endPublish() != 0;
-}
 
 // Entity 0 is the connectivity of the gateway, the others are the diagnostics.
 void publishDiscovery(size_t index) {
@@ -552,20 +550,35 @@ void publishDiscovery(size_t index) {
     Serial.printf("Discovery message %u too long, skipped\n", (unsigned)index);
     return;
   }
-  publishLarge(topic, payload, (size_t)length);
+  publishLarge(topic, payload, (size_t)length, true);
 }
 #endif
 
 // ---- Connectivity ----------------------------------------------------------
 
+// Streams the payload straight to the socket, so it may be bigger than the PubSubClient
+// buffer. Retained only when asked: discovery messages are, diagnostics are not.
+bool publishLarge(const char* topic, const char* payload, size_t length, bool retained) {
+  if (!client.beginPublish(topic, length, retained)) {
+    return false;
+  }
+  client.write((const uint8_t*)payload, length);
+  return client.endPublish() != 0;
+}
+
 void publishDiag() {
-  char json[220];
-  snprintf(json, sizeof(json),
-    "{\"uptime\":%lu,\"heap\":%u,\"maxblock\":%u,\"rssi\":%d,\"reconnects\":%lu,\"dropped\":%lu,\"rejected\":%lu,\"authfail\":%lu,\"queue\":%u}",
+  char json[320];
+  const int length = snprintf(json, sizeof(json),
+    "{\"uptime\":%lu,\"heap\":%u,\"maxblock\":%u,\"rssi\":%d,\"channel\":%d,\"bssid\":\"%s\","
+    "\"wifidrops\":%lu,\"wifireason\":%u,\"reconnects\":%lu,\"dropped\":%lu,\"rejected\":%lu,"
+    "\"authfail\":%lu,\"queue\":%u}",
     millis() / 1000UL, ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), WiFi.RSSI(),
+    WiFi.channel(), WiFi.BSSIDstr().c_str(), (unsigned long)wifiDrops, (unsigned)wifiLastReason,
     (unsigned long)mqttReconnects, (unsigned long)droppedJobs, (unsigned long)rejectedMessages,
     (unsigned long)authFailureTotal, (unsigned)queueCount);
-  client.publish(TOPIC_DIAG, json);
+  if (length > 0 && (size_t)length < sizeof(json)) {
+    publishLarge(TOPIC_DIAG, json, (size_t)length, false);
+  }
 }
 
 bool connectMqtt() {
@@ -648,6 +661,11 @@ void setup() {
   WiFi.setSleepMode(WIFI_NONE_SLEEP);
   WiFi.setAutoReconnect(true);
   WiFi.hostname("somfy");
+  // Called by the Wi-Fi stack on every disconnection: only note it, publishing happens in loop().
+  wifiDisconnectHandler = WiFi.onStationModeDisconnected([](const WiFiEventStationModeDisconnected& event) {
+    wifiDrops++;
+    wifiLastReason = event.reason;
+  });
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   espClient.setNoDelay(true);

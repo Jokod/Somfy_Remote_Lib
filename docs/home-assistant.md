@@ -54,12 +54,16 @@ Le firmware déclare lui-même la passerelle à Home Assistant par la découvert
 | `sensor.somfy_heap` | `Somfy/diag` | mémoire libre |
 | `sensor.somfy_maxblock` | `Somfy/diag` | plus grand bloc libre : une baisse continue signale une fragmentation |
 | `sensor.somfy_rssi` | `Somfy/diag` | puissance Wi-Fi en dBm |
+| `sensor.somfy_channel` | `Somfy/diag` | canal Wi-Fi |
+| `sensor.somfy_bssid` | `Somfy/diag` | point d'accès auquel l'ESP est connecté |
+| `sensor.somfy_wifidrops` | `Somfy/diag` | coupures Wi-Fi depuis le démarrage |
+| `sensor.somfy_wifireason` | `Somfy/diag` | code de la dernière coupure Wi-Fi ([codes](mqtt.md#codes-de-coupure-wi-fi-wifireason)) |
 | `sensor.somfy_reconnects` | `Somfy/diag` | connexions MQTT depuis le démarrage |
 | `sensor.somfy_dropped` | `Somfy/diag` | commandes perdues, file pleine |
 | `sensor.somfy_rejected` | `Somfy/diag` | messages refusés |
 | `sensor.somfy_authfail` | `Somfy/diag` | tentatives de configuration refusées |
 
-Les capteurs de diagnostic deviennent `unavailable` quand la passerelle est hors ligne. Les `unique_id` (`somfy_passerelle_en_ligne`, `somfy_uptime`, etc.) et les entités sont ceux des anciens exemples YAML : l'historique est conservé si tu passes de l'un à l'autre. **Ne garde pas les deux** : un `unique_id` défini dans le YAML et par la découverte provoque un doublon, et Home Assistant ignore le second.
+Les capteurs de diagnostic deviennent `unavailable` quand la passerelle est hors ligne. Les `unique_id` (`somfy_passerelle_en_ligne`, `somfy_uptime`, etc. ; les capteurs Wi-Fi sont nouveaux) et les entités sont ceux des anciens exemples YAML : l'historique est conservé si tu passes de l'un à l'autre. **Ne garde pas les deux** : un `unique_id` défini dans le YAML et par la découverte provoque un doublon, et Home Assistant ignore le second.
 
 Les volets (`cover`) ne sont pas découverts : ils portent les noms, les durées de course et les positions que tu choisis, décrits ci-dessus ou dans le package.
 

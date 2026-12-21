@@ -1,6 +1,6 @@
 {
   "name": "Somfy_Remote_Lib",
-  "version": "0.5.0",
+  "version": "1.0.1",
   "description": "Emulate a Somfy RTS remote using a 433.42 MHz transmitter.",
   "keywords": "somfy, rts, remote, 433, cc1101",
   "repository": {
